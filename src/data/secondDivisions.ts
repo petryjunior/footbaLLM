@@ -1,7 +1,7 @@
 import { Club, LeagueId, Position } from '../types/game';
 import { hydrateClub, RawPlayer } from './clubHelper';
 import { EXTRA_TIER_2_CLUBS } from './secondDivisionsExtra';
-import { claimUniquePlayerName, hashSeed } from './squadFiller';
+import { claimUniquePlayerWithNationality, hashSeed } from './squadFiller';
 
 interface CompactTier2Club {
   id: string;
@@ -48,11 +48,11 @@ function buildTier2Players(c: CompactTier2Club): RawPlayer[] {
     if (pos === 'MID' && counts.MID >= 4) continue;
     if (pos === 'FWD' && counts.FWD >= 3) continue;
 
-    const name = claimUniquePlayerName(c.leagueId, nextRand, usedNames, idx);
+    const { name, nationality } = claimUniquePlayerWithNationality(c.leagueId, nextRand, usedNames, idx);
     const rating = Math.max(66, c.baseOvr - (idx % 3));
     const age = 20 + (nextRand() % 11);
     const val = Math.max(2, Math.round((rating - 64) * 0.9));
-    list.push([name, pos, age, rating, val, Math.max(10, val * 2), []]);
+    list.push([name, pos, age, rating, val, Math.max(10, val * 2), [], nationality]);
     counts[pos] += 1;
     idx++;
   }

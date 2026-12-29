@@ -70,6 +70,9 @@ export interface Player {
   isStarter: boolean;
   listedForSale?: boolean;
   askingPriceM?: number;
+  retiringAtSeasonEnd?: boolean;
+  retirementDecisionSeason?: string;
+  promisedStaffRole?: StaffRole;
   traits?: string[];
   personality?: PersonalityProfile;
 }
@@ -96,6 +99,45 @@ export interface Tactics {
   lineupOrder?: string[]; // fixed player IDs for slots 0..10 so swaps never shuffle other players
 }
 
+export interface StadiumProject {
+  type: 'renovate' | 'new_stadium';
+  targetName: string;
+  addedCapacity: number;
+  targetCapacity: number;
+  costM: number;
+  weeksRemaining: number;
+  totalWeeks: number;
+}
+
+export interface ClubTrophyRecord {
+  season: string;
+  competition: string;
+  type: 'league' | 'continental';
+}
+
+export interface YouthProspect {
+  id: string;
+  name: string;
+  position: Position;
+  age: number; // 16-19
+  rating: number;
+  potential: number;
+  nationality: string;
+  traits: string[];
+  wageDemandK: number;
+}
+
+export interface TransferInstallment {
+  id: string;
+  playerName: string;
+  toClubId?: string;
+  toClubName: string;
+  totalDeferredM: number;
+  annualPaymentM: number;
+  yearsRemaining: number;
+  createdSeason: string;
+}
+
 export interface Club {
   id: string;
   leagueId: LeagueId;
@@ -104,6 +146,14 @@ export interface Club {
   primaryColor: string;
   secondaryColor: string;
   stadium: string;
+  stadiumCapacity?: number;
+  stadiumProject?: StadiumProject | null;
+  trophiesWon?: ClubTrophyRecord[];
+  ticketPolicy?: 'low' | 'standard' | 'high';
+  academyLevel?: 'minimal' | 'standard' | 'elite';
+  sponsorBoosts?: Record<string, { multiplier: number; negotiatedSeason: string; extraYears?: number }>;
+  youthProspects?: YouthProspect[];
+  transferInstallments?: TransferInstallment[];
   manager: string;
   managerPersonality?: PersonalityProfile;
   rivals: string[]; // club ids
@@ -263,6 +313,7 @@ export interface AIAdjudicationResult {
       age?: number;
       rating?: number;
       feeM: number;
+      installmentYears?: number;
       otherClubName?: string;
     }>;
     matchModifiers?: Array<{
@@ -287,13 +338,18 @@ export interface AIAdjudicationResult {
       delta: number;
       reason: string;
     }>;
+    sponsorAgreement?: {
+      slot: 'shirt' | 'kit' | 'sleeve';
+      increasePct: number; // e.g. 15 to 40
+      extraYears?: number; // e.g. 1 to 3
+    };
   };
   tokensUsed?: { input: number; output: number };
 }
 
-export type ContactCategory = 'manager' | 'player' | 'agent' | 'scout' | 'board' | 'psychologist';
+export type ContactCategory = 'manager' | 'player' | 'agent' | 'scout' | 'board' | 'psychologist' | 'sponsor';
 
-export type StaffRole = 'assistant' | 'scout' | 'physio' | 'psychologist';
+export type StaffRole = 'assistant' | 'scout' | 'physio' | 'psychologist' | 'youth_coach';
 
 export interface StaffMember {
   id: string;
@@ -307,12 +363,36 @@ export interface StaffMember {
   nationality: string;
 }
 
+export interface ScoutReportEntry {
+  playerId: string;
+  playerName: string;
+  clubId?: string;
+  clubName: string;
+  position: Position;
+  age: number;
+  rating: number;
+  valueM: number;
+  wageK: number;
+  nationality?: string;
+  isFreeAgent?: boolean;
+}
+
+export interface ScoutReport {
+  id: string;
+  week: number;
+  season: string;
+  query: string;
+  summary: string;
+  players: ScoutReportEntry[];
+}
+
 export interface ChatMessage {
   id: string;
   week: number;
   sender: 'user' | 'contact';
   text: string;
   effectsSummary?: string[];
+  scoutedPlayers?: ScoutReportEntry[];
 }
 
 export interface ConversationThread {
@@ -389,7 +469,13 @@ export interface TransferBid {
   fromClubId: string;
   fromClubName: string;
   offeredFeeM: number;
+  installmentsM?: number;
+  installmentYears?: number;
   counterFeeM?: number;
+  counterUpfrontM?: number;
+  counterInstallmentsM?: number;
+  counterInstallmentYears?: number;
+  demandedWageK?: number;
   status: 'accepted' | 'countered' | 'rejected' | 'completed';
   sellerMessage: string;
 }
@@ -487,6 +573,7 @@ export interface GameState {
   freeAgents?: Player[];
   clubStaff?: StaffMember[];
   staffMarket?: StaffMember[];
+  scoutReports?: ScoutReport[];
   savedFormations?: SavedTacticsPreset[];
   unemployed?: UnemployedState | null;
   managerPool?: string[];

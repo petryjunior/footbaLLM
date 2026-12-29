@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
-import { Club, Formation, Language, MatchModifier, Mentality, Player, Position, Pressing, SavedTacticsPreset, StaffMember, StaffRole, Tactics } from '../types/game';
-import { computeClubRatings } from '../engine/simulation';
+import { Club, Formation, Language, MatchModifier, Mentality, Player, Position, Pressing, SavedTacticsPreset, StaffMember, StaffRole, Tactics, YouthProspect } from '../types/game';
+import { buildStaffMemberFromRetiringPlayer, computeClubRatings } from '../engine/simulation';
 import { getPlayerPersonality } from '../data/personalities';
 import { fairWeeklyWageK } from '../data/freeAgents';
 import { TacticsPitchBoard } from './TacticsPitchBoard';
+import { usePersonProfile } from './PersonProfileModal';
 import { t, translateArchetype } from '../i18n';
-import { Sliders, Users, MessageSquare, FileSignature, XCircle, Briefcase, UserPlus, UserMinus, Save, Trash2 } from 'lucide-react';
+import { Sliders, Users, MessageSquare, FileSignature, XCircle, Briefcase, UserPlus, UserMinus, Save, Trash2, Sparkles } from 'lucide-react';
 
 interface SquadTacticsProps {
   club: Club;
@@ -14,6 +15,8 @@ interface SquadTacticsProps {
   clubStaff: StaffMember[];
   staffMarket: StaffMember[];
   savedFormations: SavedTacticsPreset[];
+  activeSubView?: 'squad' | 'staff' | 'youth';
+  onChangeSubView?: (v: 'squad' | 'staff' | 'youth') => void;
   onToggleStarter: (playerId: string) => void;
   onSwapPlayers: (playerAId: string, playerBId: string) => void;
   onUpdateTactics: (tactics: Tactics) => void;
@@ -24,11 +27,20 @@ interface SquadTacticsProps {
   onOpenStaffChat: (threadId: string) => void;
   onHireStaff: (candidateId: string) => { ok: boolean; message: string };
   onFireStaff: (staffId: string) => { ok: boolean; message: string };
+  onPromoteYouth: (
+    prospectId: string,
+    years: number,
+    wageK: number
+  ) => { promoted: boolean; message: string };
   onRenewContract: (
     playerId: string,
     years: number,
     wageK: number
   ) => { accepted: boolean; message: string; demandedWageK?: number };
+  onOfferStaffRole?: (
+    playerId: string,
+    role: StaffRole
+  ) => { accepted: boolean; message: string };
 }
 
 const FORMATIONS: Formation[] = ['4-3-3', '4-2-3-1', '3-5-2', '4-4-2', '5-3-2', '3-4-3'];
@@ -48,6 +60,8 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
   clubStaff,
   staffMarket,
   savedFormations,
+  activeSubView,
+  onChangeSubView,
   onToggleStarter,
   onSwapPlayers,
   onUpdateTactics,
@@ -58,9 +72,21 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
   onOpenStaffChat,
   onHireStaff,
   onFireStaff,
+  onPromoteYouth,
   onRenewContract,
+  onOfferStaffRole,
 }) => {
-  const [subView, setSubView] = useState<'squad' | 'staff'>('squad');
+  const [localSubView, setLocalSubView] = useState<'squad' | 'staff' | 'youth'>('squad');
+  const subView = activeSubView ?? localSubView;
+  const setSubView = (v: 'squad' | 'staff' | 'youth') => {
+    setLocalSubView(v);
+    onChangeSubView?.(v);
+  };
+  const [youthTarget, setYouthTarget] = useState<YouthProspect | null>(null);
+  const [youthYears, setYouthYears] = useState<number>(3);
+  const [youthWageK, setYouthWageK] = useState<number>(6);
+  const [youthFeedback, setYouthFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const youthProspects = club.youthProspects ?? [];
   const [activePresetId, setActivePresetId] = useState<string | null>(null);
   const [presetName, setPresetName] = useState('');
   const [presetNotice, setPresetNotice] = useState<string | null>(null);
@@ -71,7 +97,11 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
   const [renewYears, setRenewYears] = useState<number>(3);
   const [renewWageK, setRenewWageK] = useState<number>(40);
   const [renewFeedback, setRenewFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [staffOfferTarget, setStaffOfferTarget] = useState<Player | null>(null);
+  const [staffOfferRole, setStaffOfferRole] = useState<StaffRole>('assistant');
+  const [staffOfferFeedback, setStaffOfferFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const isPt = language === 'pt-BR';
+  const { openPlayerProfile, openYouthProfile, openStaffProfile } = usePersonProfile();
 
   const openRenewModal = (p: Player) => {
     setRenewTarget(p);
@@ -125,6 +155,7 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
         scout: 'Olheiro-Chefe',
         physio: 'Chefe Médico / Fisio',
         psychologist: 'Psicólogo(a) Esportivo(a)',
+        youth_coach: 'Técnico da Base',
       }[role];
     }
     return {
@@ -132,6 +163,7 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
       scout: 'Chief Scout',
       physio: 'Head Physio',
       psychologist: 'Sports Psychologist',
+      youth_coach: 'Youth Coach',
     }[role];
   };
 
@@ -148,7 +180,7 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
           }`}
         >
           <Sliders className="w-3.5 h-3.5" />
-          {isPt ? 'Elenco & Táticas' : 'Squad & Tactics'}
+          {isPt ? 'Elenco e Táticas' : 'Squad & Tactics'}
         </button>
         <button
           onClick={() => setSubView('staff')}
@@ -159,11 +191,216 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
           }`}
         >
           <Briefcase className="w-3.5 h-3.5" />
-          {isPt ? `Comissão Técnica (${clubStaff.length}/4)` : `Backroom Staff (${clubStaff.length}/4)`}
+          {isPt ? `Comissão Técnica (${clubStaff.length}/5)` : `Backroom Staff (${clubStaff.length}/5)`}
+        </button>
+        <button
+          onClick={() => setSubView('youth')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer transition ${
+            subView === 'youth'
+              ? 'bg-purple-500/20 border-purple-500 text-purple-200'
+              : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-200'
+          }`}
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          {isPt ? `Categorias de Base (${youthProspects.length})` : `Youth Academy (${youthProspects.length})`}
         </button>
       </div>
 
-      {subView === 'staff' ? (
+      {subView === 'youth' ? (
+        <div className="space-y-5">
+          <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="font-bold text-base text-slate-100 flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-purple-400" />
+                {isPt ? 'Categorias de Base (Sub-19)' : 'Youth Academy Prospects (U19)'}
+              </h2>
+              <p className="text-xs text-slate-400 mt-0.5">
+                {isPt
+                  ? 'Promova jovens promessas de 16 a 19 anos com contrato profissional. Novas fornadas chegam toda temporada conforme o investimento na base em Finanças.'
+                  : 'Promote 16–19 year old prospects onto professional contracts. Annual youth intakes scale with your Academy Investment level in Finances.'}
+              </p>
+            </div>
+            <div className="text-xs font-mono px-3 py-1.5 rounded-xl bg-slate-950 border border-purple-500/35 text-purple-200">
+              {isPt ? 'Investimento Atual' : 'Academy Tier'}:{' '}
+              <strong className="uppercase">
+                {club.academyLevel === 'elite'
+                  ? 'ELITE'
+                  : club.academyLevel === 'minimal'
+                  ? isPt
+                    ? 'AUSTERIDADE'
+                    : 'MINIMAL'
+                  : isPt
+                  ? 'PADRÃO'
+                  : 'STANDARD'}
+              </strong>
+            </div>
+          </div>
+
+          {youthFeedback && (
+            <div
+              className={`px-4 py-2.5 rounded-xl border text-xs ${
+                youthFeedback.ok
+                  ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                  : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+              }`}
+            >
+              {youthFeedback.text}
+            </div>
+          )}
+
+          <div className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden">
+            {youthProspects.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                {isPt
+                  ? 'Todos os jovens desta fornada foram promovidos! Uma nova geração chegará na próxima temporada.'
+                  : 'All prospects from this intake have been promoted! A fresh youth intake arrives next season.'}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400">
+                    <tr>
+                      <th className="px-4 py-3">{isPt ? 'Promessa' : 'Prospect'}</th>
+                      <th className="px-3 py-3 text-center">Pos</th>
+                      <th className="px-3 py-3 text-center">{isPt ? 'Idade' : 'Age'}</th>
+                      <th className="px-3 py-3 text-center">{isPt ? 'OVR Atual' : 'Current OVR'}</th>
+                      <th className="px-3 py-3 text-center">{isPt ? 'Potencial' : 'Potential'}</th>
+                      <th className="px-3 py-3">{isPt ? 'País' : 'Nation'}</th>
+                      <th className="px-3 py-3 text-right">{isPt ? 'Pedida Prof.' : 'Pro Demand'}</th>
+                      <th className="px-4 py-3 text-right">{isPt ? 'Ação' : 'Action'}</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/60">
+                    {youthProspects.map((yp) => (
+                      <tr key={yp.id} className="hover:bg-slate-800/35">
+                        <td className="px-4 py-3">
+                          <button
+                            onClick={() => openYouthProfile(yp, club)}
+                            className="font-bold text-slate-100 hover:text-purple-300 hover:underline cursor-pointer text-left"
+                          >
+                            {yp.name}
+                          </button>
+                          <div className="text-[10px] text-purple-300/80">{yp.traits.join(' • ')}</div>
+                        </td>
+                        <td className="px-3 py-3 text-center font-mono font-bold text-slate-300">{yp.position}</td>
+                        <td className="px-3 py-3 text-center font-mono text-slate-300">{yp.age}</td>
+                        <td className="px-3 py-3 text-center font-mono font-bold text-sky-400">{yp.rating}</td>
+                        <td className="px-3 py-3 text-center font-mono">
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold ${
+                              yp.potential >= 84
+                                ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                            }`}
+                          >
+                            {yp.potential}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 text-slate-300">{yp.nationality}</td>
+                        <td className="px-3 py-3 text-right font-mono text-slate-200">£{yp.wageDemandK}k/w</td>
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            onClick={() => {
+                              setYouthTarget(yp);
+                              setYouthYears(4);
+                              setYouthWageK(yp.wageDemandK);
+                              setYouthFeedback(null);
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/40 text-purple-200 font-bold text-xs cursor-pointer"
+                          >
+                            {isPt ? 'Promover ao Profissional' : 'Promote to First Team'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+
+          {/* Promote Youth Pro Contract Modal */}
+          {youthTarget && (
+            <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+              <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="font-bold text-base text-slate-100">
+                      {isPt ? `Contrato Profissional — ${youthTarget.name}` : `Pro Contract — ${youthTarget.name}`}
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      {youthTarget.position} • {youthTarget.age}y • {youthTarget.rating} OVR ({isPt ? 'Potencial' : 'Pot'} {youthTarget.potential})
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => setYouthTarget(null)}
+                    className="text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <XCircle className="w-5 h-5" />
+                  </button>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-xs text-slate-400 mb-1.5">
+                      {isPt ? 'Duração (1–5 anos)' : 'Contract Length (1–5 years)'}
+                    </label>
+                    <div className="grid grid-cols-5 gap-1.5">
+                      {[1, 2, 3, 4, 5].map((y) => (
+                        <button
+                          key={y}
+                          onClick={() => setYouthYears(y)}
+                          className={`py-2 rounded-lg text-xs font-mono font-bold border cursor-pointer ${
+                            youthYears === y
+                              ? 'bg-purple-500/20 text-purple-200 border-purple-500/50'
+                              : 'bg-slate-950 text-slate-400 border-slate-800'
+                          }`}
+                        >
+                          {y}y
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-xs mb-1">
+                      <span className="text-slate-400">{isPt ? 'Salário Semanal (£k/sem)' : 'Weekly Wage (£k/w)'}</span>
+                      <span className="font-mono font-bold text-emerald-400">£{youthWageK}k/w</span>
+                    </div>
+                    <input
+                      type="number"
+                      min={2}
+                      max={150}
+                      step={1}
+                      value={youthWageK}
+                      onChange={(e) => setYouthWageK(Math.max(2, Number(e.target.value)))}
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono focus:outline-none focus:border-purple-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    onClick={() => setYouthTarget(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    {isPt ? 'Cancelar' : 'Cancel'}
+                  </button>
+                  <button
+                    onClick={() => {
+                      const res = onPromoteYouth(youthTarget.id, youthYears, youthWageK);
+                      setYouthFeedback({ ok: res.promoted, text: res.message });
+                      if (res.promoted) setYouthTarget(null);
+                    }}
+                    className="px-5 py-2 rounded-xl bg-purple-500 hover:bg-purple-400 text-white font-bold text-xs cursor-pointer"
+                  >
+                    {isPt ? 'Assinar e Promover' : 'Sign & Promote'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : subView === 'staff' ? (
         <div className="space-y-6">
           {staffFeedback && (
             <div
@@ -191,7 +428,7 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {(['assistant', 'scout', 'physio', 'psychologist'] as StaffRole[]).map((role) => {
+              {(['assistant', 'scout', 'physio', 'psychologist', 'youth_coach'] as StaffRole[]).map((role) => {
                 const member = clubStaff.find((s) => s.role === role);
                 const chatThreadId =
                   role === 'scout' ? 'scout_chief' : role === 'psychologist' ? 'psych_chief' : null;
@@ -207,7 +444,12 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
                       {member ? (
                         <>
                           <div className="font-bold text-sm text-slate-100 mt-0.5 flex items-center gap-2">
-                            <span>{member.name}</span>
+                            <button
+                              onClick={() => openStaffProfile(member)}
+                              className="hover:text-emerald-300 hover:underline cursor-pointer text-left"
+                            >
+                              {member.name}
+                            </button>
                             <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                               {member.rating}
                             </span>
@@ -269,7 +511,7 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
                 {isPt ? 'Contratar Profissionais' : 'Hire Backroom Staff'}
               </h2>
               <div className="flex flex-wrap items-center gap-1">
-                {(['ALL', 'psychologist', 'assistant', 'scout', 'physio'] as ('ALL' | StaffRole)[]).map(
+                {(['ALL', 'youth_coach', 'psychologist', 'assistant', 'scout', 'physio'] as ('ALL' | StaffRole)[]).map(
                   (r) => (
                     <button
                       key={r}
@@ -413,7 +655,7 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
                   <Save className="w-3.5 h-3.5 text-emerald-400" />
-                  {isPt ? 'Formações & Escalações Salvas' : 'Saved Formations & Lineups'}
+                  {isPt ? 'Formações e Escalações Salvas' : 'Saved Formations & Lineups'}
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
                   {activePreset && (
@@ -572,7 +814,8 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
             <thead className="bg-slate-950/80 text-[11px] uppercase tracking-wider text-slate-400">
               <tr>
                 <th className="px-4 py-3">Role</th>
-                <th className="px-4 py-3">Player</th>
+                <th className="px-4 py-3">{isPt ? 'Jogador' : 'Player'}</th>
+                <th className="px-3 py-3">{isPt ? 'País' : 'Nation'}</th>
                 <th className="px-4 py-3">Pos</th>
                 <th className="px-4 py-3 text-center">Age</th>
                 <th className="px-4 py-3 text-center">OVR</th>
@@ -612,7 +855,12 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
                     </td>
                     <td className="px-4 py-2.5">
                       <div className="font-medium text-slate-100 flex items-center gap-2">
-                        {p.name}
+                        <button
+                          onClick={() => openPlayerProfile(p, club)}
+                          className="hover:text-emerald-300 hover:underline cursor-pointer text-left"
+                        >
+                          {p.name}
+                        </button>
                         {p.injuredWeeks > 0 && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-400 font-bold">
                             INJ {p.injuredWeeks}w
@@ -621,6 +869,23 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
                         {p.suspendedWeeks > 0 && (
                           <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-400 font-bold">
                             SUSP {p.suspendedWeeks}w
+                          </span>
+                        )}
+                        {p.retiringAtSeasonEnd && (
+                          <span
+                            className="text-[10px] px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-500/40 text-purple-300 font-bold"
+                            title={
+                              isPt
+                                ? 'Decidiu se aposentar ao fim da temporada'
+                                : 'Retiring at the end of the season'
+                            }
+                          >
+                            {isPt ? 'APOSENTA' : 'RETIRING'}
+                          </span>
+                        )}
+                        {p.promisedStaffRole && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-semibold">
+                            → {staffRoleLabel(p.promisedStaffRole)}
                           </span>
                         )}
                       </div>
@@ -632,6 +897,9 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
                           <span>• {p.traits.join(' • ')}</span>
                         )}
                       </div>
+                    </td>
+                    <td className="px-3 py-2.5 text-xs text-slate-300 whitespace-nowrap">
+                      {p.nationality ?? '—'}
                     </td>
                     <td className="px-4 py-2.5">
                       <span
@@ -745,18 +1013,47 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
                     </td>
                     <td className="px-4 py-2.5 text-right">
                       <div className="inline-flex items-center gap-1.5">
-                        <button
-                          onClick={() => openRenewModal(p)}
-                          className={`px-2 py-1 rounded-lg text-xs inline-flex items-center gap-1 cursor-pointer border ${
-                            (p.contractYears ?? 2) <= 1
-                              ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border-rose-500/40 font-semibold'
-                              : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-slate-700'
-                          }`}
-                          title={isPt ? `Renovar contrato de ${p.name}` : `Renew ${p.name}'s contract`}
-                        >
-                          <FileSignature className="w-3 h-3" />
-                          {isPt ? 'Renovar' : 'Renew'}
-                        </button>
+                        {p.retiringAtSeasonEnd && onOfferStaffRole ? (
+                          <button
+                            onClick={() => {
+                              setStaffOfferTarget(p);
+                              setStaffOfferRole(p.promisedStaffRole ?? 'assistant');
+                              setStaffOfferFeedback(null);
+                            }}
+                            className={`px-2 py-1 rounded-lg text-xs inline-flex items-center gap-1 cursor-pointer border ${
+                              p.promisedStaffRole
+                                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border-emerald-500/40 font-semibold'
+                                : 'bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border-purple-500/40 font-semibold'
+                            }`}
+                            title={
+                              isPt
+                                ? `Oferecer cargo na comissão técnica para ${p.name}`
+                                : `Offer coaching staff role to ${p.name}`
+                            }
+                          >
+                            <Briefcase className="w-3 h-3" />
+                            {p.promisedStaffRole
+                              ? isPt
+                                ? 'Cargo Aceito'
+                                : 'Staff Agreed'
+                              : isPt
+                                ? 'Cargo Técnico'
+                                : 'Offer Staff'}
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() => openRenewModal(p)}
+                            className={`px-2 py-1 rounded-lg text-xs inline-flex items-center gap-1 cursor-pointer border ${
+                              (p.contractYears ?? 2) <= 1
+                                ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border-rose-500/40 font-semibold'
+                                : 'bg-slate-800 hover:bg-slate-700 text-sky-300 border-slate-700'
+                            }`}
+                            title={isPt ? `Renovar contrato de ${p.name}` : `Renew ${p.name}'s contract`}
+                          >
+                            <FileSignature className="w-3 h-3" />
+                            {isPt ? 'Renovar' : 'Renew'}
+                          </button>
+                        )}
                         <button
                           onClick={() => onTalkToPlayer(p.id)}
                           className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-400 text-xs inline-flex items-center gap-1 cursor-pointer"
@@ -876,6 +1173,145 @@ export const SquadTactics: React.FC<SquadTacticsProps> = ({
           </div>
         </div>
       )}
+
+      {/* Offer Coaching Staff Role Modal for Retiring Players */}
+      {staffOfferTarget && onOfferStaffRole && (() => {
+        const preview = buildStaffMemberFromRetiringPlayer(staffOfferTarget, staffOfferRole);
+        const currentHolder = clubStaff.find((s) => s.role === staffOfferRole);
+        const roles: StaffRole[] = ['assistant', 'scout', 'physio', 'psychologist', 'youth_coach'];
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setStaffOfferTarget(null)}
+          >
+            <div
+              className="w-full max-w-md bg-slate-900 border border-purple-500/40 rounded-2xl p-5 shadow-2xl space-y-4"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="text-[11px] uppercase tracking-wider font-bold text-purple-300">
+                    {isPt ? 'Convite para Comissão Técnica' : 'Offer Coaching Staff Role'}
+                  </div>
+                  <h3 className="text-base font-bold text-slate-100 mt-0.5">
+                    {staffOfferTarget.name}{' '}
+                    <span className="text-xs font-mono text-slate-400">
+                      ({staffOfferTarget.age}y • {staffOfferTarget.position} • {staffOfferTarget.rating} OVR)
+                    </span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">
+                    {isPt
+                      ? 'Ele se aposenta ao fim da temporada e assumirá automaticamente o cargo escolhido na próxima temporada.'
+                      : 'He retires at the end of this season and will automatically join your backroom staff next season.'}
+                  </p>
+                </div>
+                <button
+                  onClick={() => setStaffOfferTarget(null)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <XCircle className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                  {isPt ? 'Escolha o Cargo' : 'Select Role'}
+                </div>
+                <div className="grid grid-cols-1 gap-1.5">
+                  {roles.map((r) => {
+                    const pvw = buildStaffMemberFromRetiringPlayer(staffOfferTarget, r);
+                    const active = staffOfferRole === r;
+                    return (
+                      <button
+                        key={r}
+                        onClick={() => {
+                          setStaffOfferRole(r);
+                          setStaffOfferFeedback(null);
+                        }}
+                        className={`w-full text-left px-3 py-2 rounded-xl border transition flex items-center justify-between cursor-pointer ${
+                          active
+                            ? 'bg-purple-500/20 border-purple-400/60 text-slate-100'
+                            : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <div>
+                          <div className="text-xs font-bold">{staffRoleLabel(r)}</div>
+                          <div className="text-[11px] text-slate-400">
+                            {isPt ? pvw.specialtyPt : pvw.specialty}
+                          </div>
+                        </div>
+                        <div className="text-right font-mono text-xs shrink-0">
+                          <div className="font-bold text-emerald-400">{pvw.rating} OVR</div>
+                          <div className="text-[10px] text-slate-400">£{pvw.wageK}k/w</div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 text-xs text-slate-300 space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">
+                    {isPt ? 'Cargo atual ocupado por:' : 'Current role holder:'}
+                  </span>
+                  <span className="font-semibold text-slate-200">
+                    {currentHolder
+                      ? `${currentHolder.name} (${currentHolder.rating} OVR)`
+                      : isPt
+                        ? 'Vago'
+                        : 'Vacant'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">
+                    {isPt ? 'Custo de contratação:' : 'Signing fee:'}
+                  </span>
+                  <span className="font-mono font-bold text-emerald-400">
+                    £0M ({isPt ? 'Promoção interna' : 'Internal transition'})
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">
+                    {isPt ? 'Salário projetado:' : 'Projected staff wage:'}
+                  </span>
+                  <span className="font-mono text-slate-200">£{preview.wageK}k/w</span>
+                </div>
+              </div>
+
+              {staffOfferFeedback && (
+                <div
+                  className={`p-2.5 rounded-xl text-xs border ${
+                    staffOfferFeedback.ok
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                      : 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+                  }`}
+                >
+                  {staffOfferFeedback.text}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  onClick={() => setStaffOfferTarget(null)}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  {isPt ? 'Fechar' : 'Close'}
+                </button>
+                <button
+                  onClick={() => {
+                    const res = onOfferStaffRole(staffOfferTarget.id, staffOfferRole);
+                    setStaffOfferFeedback({ ok: res.accepted, text: res.message });
+                  }}
+                  className="px-5 py-2 rounded-xl bg-purple-500 hover:bg-purple-400 text-slate-950 font-bold text-xs cursor-pointer"
+                >
+                  {isPt ? 'Oferecer Cargo' : 'Offer Staff Role'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
         </>
       )}
     </div>

@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Formation, GameState, Language, Mentality, Pressing, Tactics } from '../types/game';
+import { Formation, GameState, Language, MatchEvent, Mentality, Pressing, Tactics } from '../types/game';
 import { LiveMatchSession } from '../engine/simulation';
 import { LiveMatchPitch } from './LiveMatchPitch';
 import { TacticsPitchBoard } from './TacticsPitchBoard';
 import { ClubBadge } from './ClubBadge';
+import { getClubMetadata } from '../data/clubMetadata';
 import { getPressConferenceQuestion, t } from '../i18n';
 import { effectBadgeClass } from '../utils/effectStyles';
 import {
@@ -19,6 +20,8 @@ import {
   Mic,
   Loader2,
   Sliders,
+  MapPin,
+  Users,
 } from 'lucide-react';
 
 const FORMATIONS: Formation[] = ['4-3-3', '4-2-3-1', '3-5-2', '4-4-2', '5-3-2', '3-4-3'];
@@ -88,6 +91,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
     awayGoals: number;
   } | null>(null);
   const [celebratedGoalCount, setCelebratedGoalCount] = useState<number>(0);
+  const [pendingGoalAnim, setPendingGoalAnim] = useState<MatchEvent | null>(null);
   const [pressDraft, setPressDraft] = useState<string>('');
   const [pressModalDismissed, setPressModalDismissed] = useState<boolean>(false);
 
@@ -107,6 +111,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
       setRedCardBanner(null);
       setPausedRedCount(0);
       setGoalBanner(null);
+      setPendingGoalAnim(null);
       setCelebratedGoalCount(0);
       setPressDraft('');
       setPressModalDismissed(false);
@@ -126,6 +131,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
     setShowTacticsScreen(false);
     setSubNotice(null);
     setGoalBanner(null);
+    setPendingGoalAnim(null);
     setCelebratedGoalCount(alreadyWatched ? 999 : 0);
     setPressDraft('');
     setPressModalDismissed(false);
@@ -167,37 +173,58 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
     return evts.filter((e) => e.type === 'goal' && e.minute <= minute);
   }, [isLiveMode, liveSession?.events, lastFixture?.events, minute]);
 
+  const triggerGoalOverlay = (goalEv: MatchEvent) => {
+    const homeId = isLiveMode ? liveSession.homeClubId : lastFixture?.homeClubId;
+    const awayId = isLiveMode ? liveSession.awayClubId : lastFixture?.awayClubId;
+    const evts = isLiveMode ? liveSession.events : lastFixture?.events ?? [];
+    const scoredSoFar = evts.filter((e) => e.type === 'goal' && e.minute <= goalEv.minute);
+    const hGoals = scoredSoFar.filter((e) => e.clubId === homeId).length;
+    const aGoals = scoredSoFar.filter((e) => e.clubId === awayId).length;
+    setPendingGoalAnim(null);
+    setGoalBanner({
+      clubId: goalEv.clubId,
+      playerName: goalEv.playerName ?? 'Goal!',
+      assistName: goalEv.assistName,
+      minute: goalEv.minute,
+      homeGoals: hGoals,
+      awayGoals: aGoals,
+    });
+  };
+
   useEffect(() => {
     if (minute <= 0 || minute >= 90) return;
     if (visibleGoalEvents.length > celebratedGoalCount) {
       const latest = visibleGoalEvents[visibleGoalEvents.length - 1];
-      const homeId = isLiveMode ? liveSession.homeClubId : lastFixture?.homeClubId;
-      const awayId = isLiveMode ? liveSession.awayClubId : lastFixture?.awayClubId;
-      const hGoals = visibleGoalEvents.filter((e) => e.clubId === homeId).length;
-      const aGoals = visibleGoalEvents.filter((e) => e.clubId === awayId).length;
       setCelebratedGoalCount(visibleGoalEvents.length);
-      setGoalBanner({
-        clubId: latest.clubId,
-        playerName: latest.playerName ?? 'Goal!',
-        assistName: latest.assistName,
-        minute: latest.minute,
-        homeGoals: hGoals,
-        awayGoals: aGoals,
-      });
+      // Let LiveMatchPitch play out the natural open-play buildup & shot into the net FIRST!
+      if (isPlaying) {
+        setPendingGoalAnim(latest);
+      } else {
+        triggerGoalOverlay(latest);
+      }
     }
-  }, [visibleGoalEvents, celebratedGoalCount, minute, isLiveMode, liveSession?.homeClubId, liveSession?.awayClubId, lastFixture?.homeClubId, lastFixture?.awayClubId]);
+  }, [visibleGoalEvents, celebratedGoalCount, minute, isPlaying]);
+
+  // Safety fallback so pendingGoalAnim can never stall if canvas is hidden or throttled
+  useEffect(() => {
+    if (!pendingGoalAnim) return;
+    const fallbackId = window.setTimeout(() => {
+      triggerGoalOverlay(pendingGoalAnim);
+    }, 4500);
+    return () => window.clearTimeout(fallbackId);
+  }, [pendingGoalAnim]);
 
   useEffect(() => {
     if (!goalBanner) return;
     const tId = window.setTimeout(() => {
       setGoalBanner(null);
-    }, 2800);
+    }, 2300);
     return () => window.clearTimeout(tId);
   }, [goalBanner]);
 
   // Real-time minute ticker (Live mode) OR Replay ticker (post-match replay)
   useEffect(() => {
-    if (!isPlaying || minute >= 90 || goalBanner) return;
+    if (!isPlaying || minute >= 90 || goalBanner || pendingGoalAnim) return;
     const intervalMs = speed === 1 ? 1150 : speed === 2 ? 550 : 200;
 
     if (isLiveMode) {
@@ -225,7 +252,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
     }, intervalMs);
 
     return () => window.clearInterval(timer);
-  }, [isLiveMode, lastFixture, isPlaying, speed, minute, halftimePaused, goalBanner, onStepLiveMinute]);
+  }, [isLiveMode, lastFixture, isPlaying, speed, minute, halftimePaused, goalBanner, pendingGoalAnim, onStepLiveMinute]);
 
   const events = useMemo(
     () => (isLiveMode ? liveSession.events : lastFixture?.events ?? []),
@@ -290,18 +317,34 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
           f.played
       );
 
-  // Reveal score & events strictly up to the current match minute!
-  const visibleEvents = isLiveMode ? events : events.filter((e) => e.minute <= minute);
-  const liveHomeGoals = isLiveMode
+  // Reveal score & events strictly up to the current match minute (holding back a pending goal until the ball hits the net!)
+  const visibleEvents = (isLiveMode ? events : events.filter((e) => e.minute <= minute)).filter(
+    (e) =>
+      !(
+        pendingGoalAnim &&
+        e.type === 'goal' &&
+        e.minute === pendingGoalAnim.minute &&
+        e.clubId === pendingGoalAnim.clubId
+      )
+  );
+  const rawLiveHomeGoals = isLiveMode
     ? liveSession.homeGoals
     : minute >= 90
     ? lastFixture!.homeGoals ?? 0
     : visibleEvents.filter((e) => e.type === 'goal' && e.clubId === home.id).length;
-  const liveAwayGoals = isLiveMode
+  const rawLiveAwayGoals = isLiveMode
     ? liveSession.awayGoals
     : minute >= 90
     ? lastFixture!.awayGoals ?? 0
     : visibleEvents.filter((e) => e.type === 'goal' && e.clubId === away.id).length;
+  const liveHomeGoals =
+    isLiveMode && pendingGoalAnim && pendingGoalAnim.clubId === home.id
+      ? Math.max(0, rawLiveHomeGoals - 1)
+      : rawLiveHomeGoals;
+  const liveAwayGoals =
+    isLiveMode && pendingGoalAnim && pendingGoalAnim.clubId === away.id
+      ? Math.max(0, rawLiveAwayGoals - 1)
+      : rawLiveAwayGoals;
 
   const isFullTime = !isLiveMode && minute >= 90;
   const isHalfTime = minute === 45 && !isPlaying;
@@ -394,10 +437,26 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
             !sentOffSet.has(p.id) &&
             (onPitchIds.has(p.id) || (p.injuredWeeks === 0 && p.suspendedWeeks === 0))
         )
-        .map((p) => ({
-          ...p,
-          isStarter: onPitchIds.has(p.id),
-        })),
+        .map((p) => {
+          const isOn = onPitchIds.has(p.id);
+          const liveFit =
+            isLiveMode && liveSession?.playerStamina?.[p.id] !== undefined
+              ? Math.round(liveSession.playerStamina[p.id])
+              : isOn
+                ? Math.max(
+                    25,
+                    Math.round(
+                      p.fitness -
+                        minute * (p.position === 'GK' ? 0.14 : p.position === 'MID' ? 0.5 : 0.43)
+                    )
+                  )
+                : p.fitness;
+          return {
+            ...p,
+            fitness: liveFit,
+            isStarter: isOn,
+          };
+        }),
     };
 
     const handleInMatchSwap = (playerAId: string, playerBId: string) => {
@@ -441,7 +500,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
             </span>
             <div>
               <h2 className="font-bold text-base text-slate-100">
-                {isPt ? 'Táticas & Substituições em Campo' : 'In-Match Tactics & Substitutions'}
+                {isPt ? 'Táticas e Substituições em Campo' : 'In-Match Tactics & Substitutions'}
               </h2>
               <div className="text-xs text-slate-400 font-mono">
                 {home.shortName} {liveHomeGoals} - {liveAwayGoals} {away.shortName} • {minute}&apos; •{' '}
@@ -467,7 +526,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
               className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
-              {isPt ? 'Confirmar & Retomar Jogo' : 'Apply & Resume Match'}
+              {isPt ? 'Confirmar e Retomar Jogo' : 'Apply & Resume Match'}
             </button>
           </div>
         </div>
@@ -590,7 +649,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
                   className="px-3 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
                 >
                   <Sliders className="w-3.5 h-3.5" />
-                  {isPt ? `Táticas & Subs (${subsUsed}/5)` : `Tactics & Subs (${subsUsed}/5)`}
+                  {isPt ? `Táticas e Subs (${subsUsed}/5)` : `Tactics & Subs (${subsUsed}/5)`}
                 </button>
                 <button
                   onClick={() => setIsPlaying((p) => !p)}
@@ -700,6 +759,66 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
           </div>
         </div>
 
+        {/* Venue, City & Matchday Attendance Strip */}
+        {(() => {
+          const homeLeague = state.leagues[home.leagueId];
+          const meta = getClubMetadata(home, homeLeague);
+          const stadiumName = home.stadium;
+          const cityName = meta.city;
+          const capacity = home.stadiumCapacity ?? meta.capacity;
+
+          // Deterministic attendance based on club support, ticket policy, rival/continental status & fixture seed
+          const isDerby = home.rivals.includes(away.id) || away.rivals.includes(home.id);
+          const isCont = Boolean(isLiveMode ? liveSession.isContinental : lastFixture?.id.startsWith('cont_'));
+          const ticketMod =
+            home.ticketPolicy === 'low' ? 0.08 : home.ticketPolicy === 'high' ? -0.07 : 0;
+          const oppPull = away.reputation >= 82 ? 0.07 : away.reputation >= 74 ? 0.03 : 0;
+          const seedStr = `${activeFixtureId}_${home.id}_${away.id}_${activeWeek}`;
+          let h = 2166136261;
+          for (let i = 0; i < seedStr.length; i++) {
+            h ^= seedStr.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+          }
+          const jitter = (((h >>> 0) % 100) / 100 - 0.5) * 0.08;
+          const rawFill =
+            0.58 +
+            ((home.fanSupport ?? 70) / 100) * 0.3 +
+            ticketMod +
+            oppPull +
+            (isDerby ? 0.14 : 0) +
+            (isCont ? 0.1 : 0) +
+            jitter;
+          const fillRate = Math.max(0.38, Math.min(1, rawFill));
+          const attendance = Math.round(capacity * fillRate);
+          const fillPct = Math.round((attendance / Math.max(1, capacity)) * 100);
+          const locale = isPt ? 'pt-BR' : 'en-US';
+
+          return (
+            <div className="mt-3 pt-2.5 border-t border-slate-800/70 flex flex-wrap items-center justify-center gap-x-5 gap-y-1.5 text-xs text-slate-400">
+              <span className="inline-flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <strong className="text-slate-200">{stadiumName}</strong>
+                <span>• {cityName}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>{isPt ? 'Público:' : 'Attendance:'}</span>
+                <strong className="font-mono text-slate-200">
+                  {attendance.toLocaleString(locale)}
+                </strong>
+                <span className="font-mono text-[11px] text-slate-500">
+                  / {capacity.toLocaleString(locale)} ({fillPct}%)
+                </span>
+                {fillPct >= 98 && (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                    {isPt ? 'LOTADO' : 'SOLD OUT'}
+                  </span>
+                )}
+              </span>
+            </div>
+          );
+        })()}
+
         {/* Live Stats Strip */}
         <div className="mt-4 pt-3 border-t border-slate-800/80 grid grid-cols-2 gap-4 text-xs">
           <div>
@@ -765,7 +884,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
               className="px-3.5 py-2 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
             >
               <Sliders className="w-3.5 h-3.5" />
-              {isPt ? 'Ajustar Táticas & Subs' : 'Adjust Tactics & Subs'}
+              {isPt ? 'Ajustar Táticas e Subs' : 'Adjust Tactics & Subs'}
             </button>
             <button
               onClick={() => {
@@ -794,6 +913,8 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
               homePossessionPct={homePossession}
               homeRedCount={isLiveMode ? liveSession.homeSentOffIds.length : 0}
               awayRedCount={isLiveMode ? liveSession.awaySentOffIds.length : 0}
+              pendingGoal={pendingGoalAnim}
+              onGoalBallInNet={triggerGoalOverlay}
             />
 
             {/* Goal Celebration Overlay (pauses match smoothly before kickoff resumes) */}
@@ -876,7 +997,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
                 className="px-3.5 py-2 rounded-xl bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <Sliders className="w-3.5 h-3.5" />
-                {isPt ? 'Abrir Quadro Tático & Substituições' : 'Open Tactics Board & Substitutions'}
+                {isPt ? 'Abrir Quadro Tático e Substituições' : 'Open Tactics Board & Substitutions'}
               </button>
             </div>
           )}
@@ -1041,7 +1162,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
                       onClick={() => setPressModalDismissed(true)}
                       className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs cursor-pointer"
                     >
-                      {isPt ? 'Ver Notas & Resumo' : 'View Grades & Summary'}
+                      {isPt ? 'Ver Notas e Resumo' : 'View Grades & Summary'}
                     </button>
                     <button
                       onClick={() => {

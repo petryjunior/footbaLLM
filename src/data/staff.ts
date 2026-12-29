@@ -54,11 +54,56 @@ export function createInitialClubStaff(reputation: number): StaffMember[] {
       signingFeeM: 0.5,
       nationality: 'Brazil',
     },
+    {
+      id: 'st_init_youth',
+      name: 'Tiago Ferreira',
+      role: 'youth_coach',
+      rating: base,
+      specialty: 'Youth Development (+Prospect Growth)',
+      specialtyPt: 'Formação de Base (+Evolução de Jovens)',
+      wageK: 10,
+      signingFeeM: 0.4,
+      nationality: 'Portugal',
+    },
   ];
 }
 
 export function createInitialStaffMarket(): StaffMember[] {
   return [
+    // Youth Coaches
+    {
+      id: 'st_mkt_yc_1',
+      name: 'Andries Jonker',
+      role: 'youth_coach',
+      rating: 90,
+      specialty: 'Elite Youth Academy (+3 Intake & Rapid Growth)',
+      specialtyPt: 'Academia de Elite (+3 Fornada e Evolução Rápida)',
+      wageK: 26,
+      signingFeeM: 2.2,
+      nationality: 'Netherlands',
+    },
+    {
+      id: 'st_mkt_yc_2',
+      name: 'Alex Inglethorpe',
+      role: 'youth_coach',
+      rating: 85,
+      specialty: 'Wonderkid Mentor (+2 Intake & Growth)',
+      specialtyPt: 'Mentor de Joias (+2 Fornada e Evolução)',
+      wageK: 19,
+      signingFeeM: 1.4,
+      nationality: 'England',
+    },
+    {
+      id: 'st_mkt_yc_3',
+      name: 'Paulo Victor Gomes',
+      role: 'youth_coach',
+      rating: 80,
+      specialty: 'South American Talent Developer (+1 Intake)',
+      specialtyPt: 'Formador Sul-Americano (+1 Fornada)',
+      wageK: 13,
+      signingFeeM: 0.8,
+      nationality: 'Brazil',
+    },
     // Sports Psychologists
     {
       id: 'st_mkt_psy_1',

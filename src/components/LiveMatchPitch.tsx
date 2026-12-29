@@ -11,6 +11,8 @@ interface LiveMatchPitchProps {
   homePossessionPct: number;
   homeRedCount?: number;
   awayRedCount?: number;
+  pendingGoal?: MatchEvent | null;
+  onGoalBallInNet?: (goal: MatchEvent) => void;
 }
 
 // Normalized formation coordinates for Home team attacking LEFT -> RIGHT
@@ -79,7 +81,7 @@ function colorsTooClose(hex1: string, hex2: string): boolean {
 }
 
 interface SimState {
-  phase: 'kickoff' | 'dribble' | 'pass' | 'box_pass' | 'shot' | 'goal_celebration';
+  phase: 'kickoff' | 'dribble' | 'pass' | 'goal_buildup' | 'box_pass' | 'shot' | 'goal_celebration';
   team: 'home' | 'away';
   carrierIdx: number;
   targetIdx: number;
@@ -93,6 +95,7 @@ interface SimState {
   lastHandledChanceMinute: number;
   shotWillScore: boolean;
   shotCooldown: number;
+  activeGoalEvent: MatchEvent | null;
 }
 
 export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
@@ -105,8 +108,12 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
   homePossessionPct,
   homeRedCount = 0,
   awayRedCount = 0,
+  pendingGoal = null,
+  onGoalBallInNet,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const onGoalBallInNetRef = useRef(onGoalBallInNet);
+  onGoalBallInNetRef.current = onGoalBallInNet;
 
   const isSecondHalf = minute > 45;
   const homeDir = isSecondHalf ? -1 : 1;
@@ -144,6 +151,7 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
     lastHandledChanceMinute: -1,
     shotWillScore: false,
     shotCooldown: 0,
+    activeGoalEvent: null,
   });
 
   // Reset positions on new match kickoff OR when swapping ends for the 2nd half (minute 46)
@@ -213,32 +221,39 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
           }
         }
 
-        // Trigger realistic box build-up + finish on the goal minute (never a 50-yard laser!)
-        if (activeGoal && s.lastHandledGoalMinute !== activeGoal.minute) {
-          s.lastHandledGoalMinute = activeGoal.minute;
+        // Trigger natural run-of-play goal buildup (NO teleporting, ball flows smoothly into box & net!)
+        const goalToPlay = pendingGoal ?? activeGoal;
+        if (goalToPlay && s.lastHandledGoalMinute !== goalToPlay.minute) {
+          s.lastHandledGoalMinute = goalToPlay.minute;
+          s.activeGoalEvent = goalToPlay;
           const scoringTeam: 'home' | 'away' =
-            activeGoal.clubId === homeClub.id ? 'home' : 'away';
-          const scoreDir = scoringTeam === 'home' ? homeDir : awayDir;
+            goalToPlay.clubId === homeClub.id ? 'home' : 'away';
           s.team = scoringTeam;
           const teamArrG = scoringTeam === 'home' ? s.homePos : s.awayPos;
-          // Position assister just outside the box and striker making a run inside the box!
-          const boxX = scoreDir > 0 ? 0.83 + Math.random() * 0.06 : 0.17 - Math.random() * 0.06;
-          const boxY = 0.37 + Math.random() * 0.26;
-          const assistX = scoreDir > 0 ? 0.72 + Math.random() * 0.06 : 0.28 - Math.random() * 0.06;
-          const assistY = boxY > 0.5 ? 0.22 + Math.random() * 0.18 : 0.6 + Math.random() * 0.18;
-          teamArrG[7] = { x: assistX, y: assistY };
-          teamArrG[9] = { x: boxX, y: boxY };
-          s.carrierIdx = 7;
-          s.targetIdx = 9;
-          s.passFrom = { x: assistX, y: assistY };
-          s.passTo = { x: boxX, y: boxY };
+          // Pick the midfielder/winger closest to the current ball to carry the attack forward naturally
+          let bestCarrier = 7;
+          let bestDist = 999;
+          for (const idx of [5, 6, 7, 8, 9, 10]) {
+            const p = teamArrG[idx];
+            if (!p) continue;
+            const d = Math.hypot(p.x - s.ball.x, p.y - s.ball.y);
+            if (d < bestDist) {
+              bestDist = d;
+              bestCarrier = idx;
+            }
+          }
+          const strikerIdx = bestCarrier === 9 ? 10 : 9;
+          s.carrierIdx = bestCarrier;
+          s.targetIdx = strikerIdx;
           s.shotWillScore = true;
-          s.phase = 'box_pass';
+          s.phase = 'goal_buildup';
           s.timer = 0;
         } else if (
+          !pendingGoal &&
           activeChance &&
           s.lastHandledChanceMinute !== activeChance.minute &&
           s.phase !== 'shot' &&
+          s.phase !== 'goal_buildup' &&
           s.phase !== 'box_pass' &&
           s.phase !== 'goal_celebration'
         ) {
@@ -388,20 +403,54 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
               }
             }
           }
+        } else if (s.phase === 'goal_buildup') {
+          // Natural attacking run: carrier dribbles forward while striker makes a run into the box
+          const dir = s.team === 'home' ? homeDir : awayDir;
+          const striker = teamArr[s.targetIdx];
+          const targetBoxX = dir > 0 ? 0.85 : 0.15;
+          const targetBoxY = 0.44 + (s.lastHandledGoalMinute % 3) * 0.06;
+          // Move carrier smoothly toward edge of the box
+          const targetCarrierX = dir > 0 ? 0.72 : 0.28;
+          carrier.x += (targetCarrierX - carrier.x) * Math.min(0.12, 0.075 * stepMult);
+          s.ball.x += (carrier.x + dir * 0.014 - s.ball.x) * 0.32;
+          s.ball.y += (carrier.y - s.ball.y) * 0.32;
+          // Striker makes a sharp run into the penalty area
+          if (striker) {
+            striker.x += (targetBoxX - striker.x) * Math.min(0.14, 0.085 * stepMult);
+            striker.y += (targetBoxY - striker.y) * Math.min(0.14, 0.085 * stepMult);
+          }
+          const carrierReady = dir > 0 ? carrier.x >= 0.66 : carrier.x <= 0.34;
+          const strikerReady = striker
+            ? dir > 0
+              ? striker.x >= 0.78
+              : striker.x <= 0.22
+            : true;
+          if ((carrierReady && strikerReady && s.timer > 14) || s.timer > 42) {
+            s.passFrom = { x: s.ball.x, y: s.ball.y };
+            s.passTo = {
+              x: striker ? striker.x : targetBoxX,
+              y: striker ? striker.y : targetBoxY,
+            };
+            s.phase = 'box_pass';
+            s.timer = 0;
+          }
         } else if (s.phase === 'box_pass') {
           // Crisp through-ball into the box, immediately followed by a close-range strike!
           const duration = 16;
           const p = Math.min(1, s.timer / duration);
           const ease = 1 - Math.pow(1 - p, 2);
-          s.ball.x = s.passFrom.x + (s.passTo.x - s.passFrom.x) * ease;
-          s.ball.y = s.passFrom.y + (s.passTo.y - s.passFrom.y) * ease;
+          const strikerLive = teamArr[s.targetIdx];
+          const destX = strikerLive ? strikerLive.x : s.passTo.x;
+          const destY = strikerLive ? strikerLive.y : s.passTo.y;
+          s.ball.x = s.passFrom.x + (destX - s.passFrom.x) * ease;
+          s.ball.y = s.passFrom.y + (destY - s.passFrom.y) * ease;
           if (p >= 1) {
             const shotDir = s.team === 'home' ? homeDir : awayDir;
             s.carrierIdx = s.targetIdx;
-            s.passFrom = { x: s.passTo.x, y: s.passTo.y };
+            s.passFrom = { x: destX, y: destY };
             s.passTo = {
               x: s.shotWillScore ? (shotDir > 0 ? 0.99 : 0.01) : shotDir > 0 ? 0.95 : 0.05,
-              y: 0.45 + Math.random() * 0.1,
+              y: 0.44 + Math.random() * 0.12,
             };
             s.phase = 'shot';
             s.timer = 0;
@@ -420,7 +469,7 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
             s.timer = 0;
           }
         } else if (s.phase === 'shot') {
-          const duration = 14;
+          const duration = 16;
           const p = Math.min(1, s.timer / duration);
           s.ball.x = s.passFrom.x + (s.passTo.x - s.passFrom.x) * p;
           s.ball.y = s.passFrom.y + (s.passTo.y - s.passFrom.y) * p;
@@ -429,6 +478,11 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
               s.phase = 'goal_celebration';
               s.shotWillScore = false;
               s.timer = 0;
+              const scored = s.activeGoalEvent;
+              s.activeGoalEvent = null;
+              if (scored && onGoalBallInNetRef.current) {
+                onGoalBallInNetRef.current(scored);
+              }
             } else {
               // Goalkeeper save -> keeper collects and starts next phase
               s.team = s.team === 'home' ? 'away' : 'home';
@@ -645,6 +699,7 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
     activeGoal,
     upcomingGoal,
     activeChance,
+    pendingGoal,
     homePossessionPct,
   ]);
 

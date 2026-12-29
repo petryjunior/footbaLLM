@@ -3,9 +3,11 @@ import { Language } from './types/game';
 const EN = {
   // Nav & Top bar
   nav_command: 'Command Desk',
+  nav_club: 'Club Overview',
   nav_contacts: 'Contacts & Comms',
   nav_squad: 'Squad & Tactics',
   nav_transfers: 'Transfers',
+  nav_finances: 'Finances',
   nav_matchday: 'Last Matchday',
   nav_table: 'League Tables',
   nav_continental: 'Continental Cups',
@@ -135,13 +137,15 @@ export type I18nKey = keyof typeof EN;
 const PT_BR: Record<I18nKey, string> = {
   // Nav & Top bar
   nav_command: 'Central de Comando',
-  nav_contacts: 'Contatos & Conversas',
-  nav_squad: 'Elenco & Táticas',
+  nav_club: 'Visão do Clube',
+  nav_contacts: 'Contatos e Conversas',
+  nav_squad: 'Elenco e Táticas',
   nav_transfers: 'Transferências',
+  nav_finances: 'Finanças',
   nav_matchday: 'Última Rodada',
   nav_table: 'Classificação',
   nav_continental: 'Copas Continentais',
-  nav_inbox: 'Caixa de Entrada & Mídia',
+  nav_inbox: 'Caixa de Entrada e Mídia',
   budget: 'Orçamento',
   morale: 'Moral',
   board: 'Diretoria',
@@ -149,7 +153,7 @@ const PT_BR: Record<I18nKey, string> = {
   demo_mode: 'Modo Demo',
 
   // Club Select
-  select_subtitle: 'Football Manager encontra Pax Historia — 18 Divisões • Acesso/Rebaixamento • Champions League & Libertadores',
+  select_subtitle: 'Football Manager encontra Pax Historia — 18 Divisões • Acesso/Rebaixamento • Champions League e Libertadores',
   step_continent: '1. Continente',
   step_league: '2. País / Liga',
   step_division: '3. Divisão',
@@ -182,13 +186,13 @@ const PT_BR: Record<I18nKey, string> = {
   advance_season: 'Aplicar Acesso/Rebaixamento e Iniciar Próxima Temporada',
 
   // Contacts
-  contacts_title: 'Contatos & Diplomacia',
+  contacts_title: 'Contatos e Diplomacia',
   search_contacts: 'Buscar técnicos, jogadores, clubes...',
   tab_chats: 'Conversas',
   tab_managers: 'Técnicos',
   tab_squad: 'Meu Elenco',
-  tab_targets: 'Agentes & Alvos',
-  tab_staff: 'Olheiro & Diretoria',
+  tab_targets: 'Agentes e Alvos',
+  tab_staff: 'Olheiro e Diretoria',
   relationship: 'Relação',
   rel_ally: 'Aliado',
   rel_friendly: 'Amigável',
@@ -210,12 +214,12 @@ const PT_BR: Record<I18nKey, string> = {
   formation_board: 'Quadro Tático Interativo',
   formation_board_sub: 'Arraste qualquer jogador para ajustar sua posição em campo, ou clique em dois jogadores (campo ou banco) para trocar.',
   reset_shape: 'Resetar Formação',
-  subs_reserves: 'Reservas & Banco',
+  subs_reserves: 'Reservas e Banco',
   full_squad: 'Elenco Completo',
   starting_xi: 'Titulares',
 
   // Transfers
-  tr_market: 'Mercado & Olheiro',
+  tr_market: 'Mercado e Olheiro',
   tr_bids: 'Propostas Ativas',
   tr_sell: 'Vender Jogadores',
   tr_history: 'Histórico',
@@ -253,9 +257,9 @@ const PT_BR: Record<I18nKey, string> = {
   // Inbox & Settings
   club_inbox: 'Caixa de Entrada do Clube',
   mark_all_read: 'Marcar tudo como lido',
-  reply_in_contacts: 'Responder em Contatos & Conversas',
-  football_media: 'Imprensa & Rumores',
-  settings_title: 'Motor de IA & Configurações',
+  reply_in_contacts: 'Responder em Contatos e Conversas',
+  football_media: 'Imprensa e Rumores',
+  settings_title: 'Motor de IA e Configurações',
   language_label: 'Idioma do Jogo e da IA',
   done: 'Fechar',
   new_career: 'Nova Carreira',

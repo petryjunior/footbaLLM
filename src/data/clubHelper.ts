@@ -1,5 +1,6 @@
 import { Club, LeagueId, Player, Position, Tactics } from '../types/game';
 import { defaultContractYears, leagueToCountry } from './freeAgents';
+import { getRealPlayerNationality } from './realPlayerNationalities';
 import { fillFullSquad } from './squadFiller';
 
 export type RawPlayer = [
@@ -9,7 +10,8 @@ export type RawPlayer = [
   rating: number,
   valueM: number,
   wageK: number,
-  traits?: string[]
+  traits?: string[],
+  nationality?: string
 ];
 
 export interface RawClub {
@@ -42,7 +44,7 @@ export function hydrateClub(raw: RawClub, leagueId: LeagueId): Club {
     valueM: p[4],
     wageK: p[5],
     contractYears: defaultContractYears(`${raw.id}_${p[0]}`, p[2], p[3]),
-    nationality: defaultCountry,
+    nationality: p[7] ?? getRealPlayerNationality(p[0], defaultCountry),
     goals: 0,
     assists: 0,
     injuredWeeks: 0,

@@ -3,6 +3,7 @@ import { GameState, Language, LeagueId } from '../types/game';
 import { LEAGUE_ORDER } from '../data/leagues';
 import { computeClubRatings, getLeagueTable } from '../engine/simulation';
 import { ClubBadge } from './ClubBadge';
+import { usePersonProfile } from './PersonProfileModal';
 import { Trophy, Award, XCircle, MessageSquare, Users, Wallet } from 'lucide-react';
 
 interface LeagueTableProps {
@@ -21,6 +22,8 @@ export const LeagueTable: React.FC<LeagueTableProps> = ({
   const [selectedLeagueId, setSelectedLeagueId] = useState<LeagueId>(state.userLeagueId);
   const [inspectedClubId, setInspectedClubId] = useState<string | null>(null);
   const isPt = language === 'pt-BR';
+  const { openPlayerProfile, openYouthProfile, openManagerProfile } = usePersonProfile();
+  const [inspectTab, setInspectTab] = useState<'first_team' | 'youth'>('first_team');
   const league = state.leagues[selectedLeagueId];
   const table = getLeagueTable(state.clubs, selectedLeagueId);
   const inspectedClub = inspectedClubId ? state.clubs[inspectedClubId] : null;
@@ -264,7 +267,12 @@ export const LeagueTable: React.FC<LeagueTableProps> = ({
                     <div className="text-xs text-slate-400">
                       {state.leagues[inspectedClub.leagueId]?.name} • {inspectedClub.stadium} •{' '}
                       {isPt ? 'Técnico' : 'Manager'}:{' '}
-                      <strong className="text-slate-200">{inspectedClub.manager}</strong>
+                      <button
+                        onClick={() => openManagerProfile(inspectedClub.manager, inspectedClub)}
+                        className="font-bold text-slate-200 hover:text-emerald-300 hover:underline cursor-pointer"
+                      >
+                        {inspectedClub.manager}
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -323,8 +331,78 @@ export const LeagueTable: React.FC<LeagueTableProps> = ({
                 </div>
               </div>
 
-              {/* Full Squad Table */}
+              {/* First Team vs Youth Academy Switcher */}
+              <div className="px-5 py-2.5 border-b border-slate-800 bg-slate-950/60 flex items-center gap-2">
+                <button
+                  onClick={() => setInspectTab('first_team')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                    inspectTab === 'first_team'
+                      ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  {isPt ? `Elenco Principal (${roster.length})` : `First Team (${roster.length})`}
+                </button>
+                <button
+                  onClick={() => setInspectTab('youth')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border cursor-pointer ${
+                    inspectTab === 'youth'
+                      ? 'bg-purple-500/20 text-purple-200 border-purple-500/40'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                  }`}
+                >
+                  {isPt
+                    ? `Categorias de Base (${inspectedClub.youthProspects?.length ?? 0})`
+                    : `Youth Academy (${inspectedClub.youthProspects?.length ?? 0})`}
+                </button>
+              </div>
+
+              {/* Full Squad OR Youth Academy Table */}
               <div className="flex-1 overflow-y-auto">
+                {inspectTab === 'youth' ? (
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400 sticky top-0">
+                      <tr>
+                        <th className="px-4 py-2.5">{isPt ? 'Promessa' : 'Prospect'}</th>
+                        <th className="px-2.5 py-2.5 text-center">Pos</th>
+                        <th className="px-2.5 py-2.5 text-center">{isPt ? 'Idade' : 'Age'}</th>
+                        <th className="px-2.5 py-2.5 text-center">OVR</th>
+                        <th className="px-2.5 py-2.5 text-center">{isPt ? 'Potencial' : 'Potential'}</th>
+                        <th className="px-3 py-2.5">{isPt ? 'País' : 'Nation'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {(inspectedClub.youthProspects ?? []).map((yp) => (
+                        <tr key={yp.id} className="hover:bg-slate-800/40">
+                          <td className="px-4 py-2.5">
+                            <button
+                              onClick={() => openYouthProfile(yp, inspectedClub)}
+                              className="font-bold text-slate-100 hover:text-purple-300 hover:underline cursor-pointer text-left"
+                            >
+                              {yp.name}
+                            </button>
+                            <div className="text-[10px] text-purple-300/80">{yp.traits.join(' • ')}</div>
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center font-mono font-bold text-slate-300">{yp.position}</td>
+                          <td className="px-2.5 py-2.5 text-center font-mono text-slate-400">{yp.age}</td>
+                          <td className="px-2.5 py-2.5 text-center font-mono font-bold text-sky-400">{yp.rating}</td>
+                          <td className="px-2.5 py-2.5 text-center font-mono">
+                            <span
+                              className={`px-2 py-0.5 rounded font-bold ${
+                                yp.potential >= 84
+                                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                                  : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                              }`}
+                            >
+                              {yp.potential}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-slate-300">{yp.nationality}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : (
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-950/90 text-[10px] uppercase tracking-wider text-slate-400 sticky top-0">
                     <tr>
@@ -363,7 +441,12 @@ export const LeagueTable: React.FC<LeagueTableProps> = ({
                         </td>
                         <td className="px-3 py-2 font-semibold text-slate-100">
                           <div className="flex items-center gap-1.5">
-                            <span>{p.name}</span>
+                            <button
+                              onClick={() => openPlayerProfile(p, inspectedClub)}
+                              className="hover:text-emerald-300 hover:underline cursor-pointer text-left"
+                            >
+                              {p.name}
+                            </button>
                             {p.injuredWeeks > 0 && (
                               <span className="text-[9px] px-1 rounded bg-orange-500/20 text-orange-300 font-bold">
                                 INJ {p.injuredWeeks}w
@@ -407,6 +490,7 @@ export const LeagueTable: React.FC<LeagueTableProps> = ({
                     ))}
                   </tbody>
                 </table>
+                )}
               </div>
             </div>
           </div>

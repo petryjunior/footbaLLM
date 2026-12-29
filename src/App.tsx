@@ -2,14 +2,17 @@ import React, { useEffect, useState } from 'react';
 import { AISettings, ConversationThread, GameState, Tactics } from './types/game';
 import {
   advanceToNextSeason,
+  appealBoardForWageSigning,
   applyAIAdjudication,
   applyContactReply,
   applyInMatchSubstitution,
   applyLiveSessionSub,
   applyPressConferenceResult,
+  completeNegotiatedSale,
   completeNegotiatedTransfer,
   completeTransferBid,
   createNewGame,
+  evaluateSeasonRetirements,
   evaluateTransferBid,
   finalizeLiveMatch,
   fireStaffMember,
@@ -17,7 +20,9 @@ import {
   getClubRank,
   hireStaffMember,
   LiveMatchSession,
+  offerStaffRoleToRetiringPlayer,
   playUserContinentalRound,
+  promoteYouthProspect,
   renewPlayerContract,
   replaceUnavailableStarters,
   respondToOffer,
@@ -28,10 +33,18 @@ import {
   toggleListPlayer,
 } from './engine/simulation';
 import { createInitialFreeAgents, defaultContractYears, fairWeeklyWageK, leagueToCountry } from './data/freeAgents';
+import { REAL_PLAYER_NATIONALITIES } from './data/realPlayerNationalities';
+import { hashSeed, pickNationalityForLeague } from './data/squadFiller';
 import { createInitialClubStaff, createInitialStaffMarket, PSYCHOLOGIST_PERSONALITY } from './data/staff';
+import { generateYouthProspects, YOUTH_ACADEMY_MIX } from './data/youthAcademy';
 import { getAgentPersonality, getManagerPersonality, getPlayerPersonality } from './data/personalities';
 import { runWeeklyWorldPulse } from './engine/worldEvents';
 import { acceptJobOffer } from './engine/managerCarousel';
+import {
+  requestStadiumProject,
+  setClubAcademyLevel,
+  setClubTicketPolicy,
+} from './engine/finances';
 import {
   adjudicateDirectives,
   adjudicatePressConference,
@@ -50,11 +63,16 @@ import { ClubBadge } from './components/ClubBadge';
 import { InboxNews } from './components/InboxNews';
 import { SettingsModal } from './components/SettingsModal';
 import { UnemployedScreen } from './components/UnemployedScreen';
+import { FinancesView } from './components/FinancesView';
+import { ClubOverview } from './components/ClubOverview';
+import { PersonProfileProvider } from './components/PersonProfileModal';
 import {
   Sparkles,
+  Building2,
   MessageSquare,
   Users,
   ArrowLeftRight,
+  Landmark,
   Trophy,
   Globe,
   Mail,
@@ -67,9 +85,11 @@ import {
 
 type Tab =
   | 'command'
+  | 'club'
   | 'contacts'
   | 'squad'
   | 'transfers'
+  | 'finances'
   | 'matchday'
   | 'table'
   | 'continental'
@@ -105,13 +125,37 @@ export default function App() {
       if (!parsed.freeAgents || parsed.freeAgents.length === 0) {
         parsed.freeAgents = createInitialFreeAgents();
       }
+      // Deduplicate Free Agents against all contracted club players so no player exists in both places
+      const allClubPlayerNames = new Set(
+        Object.values(parsed.clubs ?? {}).flatMap((c) =>
+          (c.players ?? []).map((p) => p.name.trim().toLowerCase())
+        )
+      );
+      parsed.freeAgents = parsed.freeAgents.filter(
+        (fa) => !allClubPlayerNames.has(fa.name.trim().toLowerCase())
+      );
       for (const c of Object.values(parsed.clubs ?? {})) {
         const cCountry = leagueToCountry(c.leagueId);
+        const allSameDomestic =
+          c.players.length >= 12 &&
+          c.players.every((p) => !p.nationality || p.nationality === cCountry);
+        let seed = hashSeed(`${c.id}_${c.leagueId}_natfix`);
+        const nextRand = () => {
+          seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+          return seed;
+        };
         for (const p of c.players) {
           if (p.contractYears === undefined) {
             p.contractYears = defaultContractYears(`${c.id}_${p.name}`, p.age, p.rating);
           }
-          if (!p.nationality) p.nationality = cCountry;
+          const realNat = REAL_PLAYER_NATIONALITIES[p.name.trim().toLowerCase()];
+          if (realNat) {
+            p.nationality = realNat;
+          } else if (allSameDomestic && (p.id.includes('_sq_') || parsed.leagues?.[c.leagueId]?.tier === 2)) {
+            p.nationality = pickNationalityForLeague(c.leagueId, nextRand).nationality;
+          } else if (!p.nationality) {
+            p.nationality = cCountry;
+          }
           if (!p.wageK || p.wageK < 5) {
             p.wageK = fairWeeklyWageK(p.rating, p.age);
           }
@@ -150,9 +194,15 @@ export default function App() {
         replaceUnavailableStarters(uClub);
         if (!parsed.clubStaff) {
           parsed.clubStaff = createInitialClubStaff(uClub.reputation);
+        } else if (!parsed.clubStaff.some((s) => s.role === 'youth_coach')) {
+          const initYouth = createInitialClubStaff(uClub.reputation).find((s) => s.role === 'youth_coach');
+          if (initYouth) parsed.clubStaff = [...parsed.clubStaff, initYouth];
         }
         if (!parsed.staffMarket) {
           parsed.staffMarket = createInitialStaffMarket();
+        } else if (!parsed.staffMarket.some((s) => s.role === 'youth_coach')) {
+          const ycMarket = createInitialStaffMarket().filter((s) => s.role === 'youth_coach');
+          parsed.staffMarket = [...ycMarket, ...parsed.staffMarket];
         }
         if (!parsed.threads?.psych_chief) {
           parsed.threads = {
@@ -179,6 +229,16 @@ export default function App() {
               ],
             },
           };
+        }
+        // Backfill or repair youth prospects so every academy strictly reflects real-world regional pipelines
+        for (const c of Object.values(parsed.clubs)) {
+          const allowedNats = new Set((YOUTH_ACADEMY_MIX[c.leagueId] ?? []).map(([nat]) => nat));
+          const hasInvalidNat = (c.youthProspects ?? []).some(
+            (yp) => allowedNats.size > 0 && !allowedNats.has(yp.nationality)
+          );
+          if (!c.youthProspects || c.youthProspects.length === 0 || hasInvalidNat) {
+            c.youthProspects = generateYouthProspects(c, parsed.leagues?.[c.leagueId]);
+          }
         }
       }
       return parsed;
@@ -207,7 +267,23 @@ export default function App() {
   });
 
   const [activeTab, setActiveTab] = useState<Tab>('command');
-  const [activeThreadId, setActiveThreadId] = useState<string | null>('scout_chief');
+  const [squadSubView, setSquadSubView] = useState<'squad' | 'staff' | 'youth'>('squad');
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem('pax_football_last_thread_id') || 'scout_chief';
+    } catch {
+      return 'scout_chief';
+    }
+  });
+
+  useEffect(() => {
+    if (!activeThreadId) return;
+    try {
+      localStorage.setItem('pax_football_last_thread_id', activeThreadId);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeThreadId]);
   const [showSettings, setShowSettings] = useState(false);
   const [isAdjudicating, setIsAdjudicating] = useState(false);
   const [isSendingChat, setIsSendingChat] = useState(false);
@@ -413,7 +489,7 @@ export default function App() {
   };
 
   const handleAdvanceSeason = () => {
-    const updated = advanceToNextSeason(gameState);
+    const updated = evaluateSeasonRetirements(advanceToNextSeason(gameState), lang);
     setGameState(updated);
     setActiveTab('command');
   };
@@ -592,6 +668,59 @@ export default function App() {
     setActiveTab('contacts');
   };
 
+  const handleNegotiateSponsor = (slot: 'shirt' | 'kit' | 'sleeve', brand: string) => {
+    const id = `sp_${slot}_${userClub.id}`;
+    const existing = gameState.threads?.[id];
+    const repNames: Record<'shirt' | 'kit' | 'sleeve', string> = {
+      shirt: 'Claire Moreau',
+      kit: 'Henrik Lindqvist',
+      sleeve: 'Camila Ferraz',
+    };
+    const slotTitle =
+      slot === 'shirt'
+        ? lang === 'pt-BR'
+          ? 'Patrocínio Master'
+          : 'Main Shirt Sponsor'
+        : slot === 'kit'
+        ? lang === 'pt-BR'
+          ? 'Material Esportivo'
+          : 'Kit Manufacturer'
+        : lang === 'pt-BR'
+        ? 'Parceiro Comercial'
+        : 'Commercial Partner';
+    const thread: ConversationThread = existing ?? {
+      id,
+      contactId: id,
+      contactName: `${repNames[slot]} (${brand})`,
+      role: `${lang === 'pt-BR' ? 'Diretoria Comercial' : 'Commercial Director'} — ${brand} (${slotTitle})`,
+      clubId: userClub.id,
+      clubName: userClub.name,
+      category: 'sponsor',
+      personality: {
+        archetype: 'Shark Negotiator',
+        traits: ['ROI-Driven', 'Brand-Conscious', 'Sharp'],
+        guidance:
+          'Negotiate sponsorship upgrades based on fan support, stadium attendance, and results. Demand concrete value before signing off on a +10% to +35% increase.',
+      },
+      relationship: 15,
+      mood: 'Businesslike',
+      messages: [
+        {
+          id: `m_sp_init_${Date.now()}`,
+          week: gameState.week,
+          sender: 'contact',
+          text:
+            lang === 'pt-BR'
+              ? `Olá, ${gameState.managerName}. Aqui é ${repNames[slot]}, representando a ${brand}. Soubemos que o ${userClub.name} gostaria de discutir os termos do nosso patrocínio (${slotTitle}). O que você tem em mente?`
+              : `Hello ${gameState.managerName}, I'm ${repNames[slot]} representing ${brand}. We heard ${userClub.name} wants to discuss our ${slotTitle} partnership. What terms do you have in mind?`,
+        },
+      ],
+      lastUpdatedWeek: gameState.week,
+    };
+    handleSelectThread(thread);
+    setActiveTab('contacts');
+  };
+
   const handleAnswerPress = async (fixtureId: string, question: string, answer: string) => {
     setPressErrorMsg(null);
     setIsAnsweringPress(true);
@@ -616,27 +745,47 @@ export default function App() {
   const unreadChatsCount = Object.values(gameState.threads ?? {}).filter((th) => th.hasUnread).length;
 
   const navItems: { id: Tab; label: string; icon: React.ReactNode; badge?: number }[] = [
-    { id: 'command', label: t(lang, 'nav_command'), icon: <Sparkles className="w-4 h-4" /> },
+    // Row 1: Club & Daily Management
+    { id: 'command', label: t(lang, 'nav_command'), icon: <Sparkles className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'club', label: t(lang, 'nav_club'), icon: <Building2 className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'squad', label: t(lang, 'nav_squad'), icon: <Users className="w-3.5 h-3.5 shrink-0" /> },
     {
       id: 'contacts',
       label: t(lang, 'nav_contacts'),
-      icon: <MessageSquare className="w-4 h-4" />,
+      icon: <MessageSquare className="w-3.5 h-3.5 shrink-0" />,
       badge: unreadChatsCount > 0 ? unreadChatsCount : undefined,
     },
-    { id: 'squad', label: t(lang, 'nav_squad'), icon: <Users className="w-4 h-4" /> },
-    { id: 'transfers', label: t(lang, 'nav_transfers'), icon: <ArrowLeftRight className="w-4 h-4" /> },
-    { id: 'matchday', label: t(lang, 'nav_matchday'), icon: <Tv className="w-4 h-4" /> },
-    { id: 'table', label: t(lang, 'nav_table'), icon: <Trophy className="w-4 h-4" /> },
-    { id: 'continental', label: t(lang, 'nav_continental'), icon: <Globe className="w-4 h-4" /> },
     {
       id: 'inbox',
       label: t(lang, 'nav_inbox'),
-      icon: <Mail className="w-4 h-4" />,
+      icon: <Mail className="w-3.5 h-3.5 shrink-0" />,
       badge: unreadCount > 0 ? unreadCount : undefined,
     },
+    // Row 2: Market, Finances & Competitions
+    { id: 'transfers', label: t(lang, 'nav_transfers'), icon: <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'finances', label: t(lang, 'nav_finances'), icon: <Landmark className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'matchday', label: t(lang, 'nav_matchday'), icon: <Tv className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'table', label: t(lang, 'nav_table'), icon: <Trophy className="w-3.5 h-3.5 shrink-0" /> },
+    { id: 'continental', label: t(lang, 'nav_continental'), icon: <Globe className="w-3.5 h-3.5 shrink-0" /> },
   ];
 
   return (
+    <PersonProfileProvider
+      state={gameState}
+      language={lang}
+      onTalkToPlayer={handleTalkToPlayer}
+      onNegotiateAgent={handleNegotiateAgent}
+      onMessageManager={handleMessageManager}
+      onOpenThread={(threadId) => {
+        setActiveThreadId(threadId);
+        setActiveTab('contacts');
+      }}
+      onOfferStaffRole={(playerId, role) => {
+        const res = offerStaffRoleToRetiringPlayer(gameState, playerId, role, lang);
+        if (res.accepted) setGameState(res.state);
+        return { accepted: res.accepted, message: res.message };
+      }}
+    >
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Top Status Bar */}
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-900/85 backdrop-blur">
@@ -651,7 +800,9 @@ export default function App() {
                 </span>
               </div>
               <div className="text-xs text-slate-400">
-                {gameState.managerName} • {t(lang, 'week')} {Math.min(gameState.week, gameState.maxWeeks)}/{gameState.maxWeeks}
+                {gameState.managerName} •{' '}
+                <span className="font-mono text-slate-200 font-semibold">{gameState.season}</span> •{' '}
+                {t(lang, 'week')} {Math.min(gameState.week, gameState.maxWeeks)}/{gameState.maxWeeks}
               </div>
             </div>
           </div>
@@ -716,30 +867,35 @@ export default function App() {
           </div>
         </div>
 
-        {/* Navigation Tabs */}
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 flex items-center gap-1 overflow-x-auto border-t border-slate-800/60">
-          {navItems.map((item) => {
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => setActiveTab(item.id)}
-                className={`flex items-center gap-2 px-4 py-2.5 text-xs font-semibold border-b-2 transition whitespace-nowrap cursor-pointer ${
-                  active
-                    ? 'border-emerald-400 text-emerald-400'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {item.icon}
-                {item.label}
-                {item.badge !== undefined && (
-                  <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-emerald-500 text-slate-950">
-                    {item.badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        {/* Navigation Tabs — 2 clean rows of 5 */}
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 border-t border-slate-800/60">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
+            {navItems.map((item) => {
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => {
+                    if (item.id === 'squad') setSquadSubView('squad');
+                    setActiveTab(item.id);
+                  }}
+                  className={`flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border transition truncate cursor-pointer ${
+                    active
+                      ? 'bg-emerald-500/15 border-emerald-500/45 text-emerald-300 shadow-sm'
+                      : 'bg-slate-950/40 border-slate-800/70 text-slate-400 hover:text-slate-200 hover:bg-slate-800/60'
+                  }`}
+                >
+                  {item.icon}
+                  <span className="truncate">{item.label}</span>
+                  {item.badge !== undefined && (
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-emerald-500 text-slate-950 shrink-0">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </header>
 
@@ -780,6 +936,17 @@ export default function App() {
             onMessageManager={handleMessageManager}
           />
         )}
+        {activeTab === 'club' && (
+          <ClubOverview
+            state={gameState}
+            language={lang}
+            onRequestStadiumProject={(type, customName) => {
+              const res = requestStadiumProject(gameState, type, customName, lang);
+              if (res.approved) setGameState(res.state);
+              return { approved: res.approved, message: res.message };
+            }}
+          />
+        )}
         {activeTab === 'contacts' && (
           <ContactsHub
             state={gameState}
@@ -787,13 +954,50 @@ export default function App() {
             activeThreadId={activeThreadId}
             onSelectThread={handleSelectThread}
             onSendMessage={handleSendContactMessage}
-            onCompleteNegotiatedTransfer={(fromClubId, playerId, feeM, threadId) =>
+            onCompleteNegotiatedTransfer={(
+              fromClubId,
+              playerId,
+              upfrontM,
+              installmentsM,
+              installmentYears,
+              contractYears,
+              wageK,
+              threadId,
+              boardOverride
+            ) => {
+              const res = completeNegotiatedTransfer(
+                gameState,
+                fromClubId,
+                playerId,
+                upfrontM,
+                threadId,
+                lang,
+                installmentsM,
+                installmentYears,
+                contractYears,
+                wageK,
+                boardOverride
+              );
+              if (res.accepted) setGameState(res.state);
+              return {
+                accepted: res.accepted,
+                message: res.message,
+                demandedWageK: res.demandedWageK,
+                boardBlocked: res.boardBlocked,
+              };
+            }}
+            onCompleteNegotiatedSale={(toClubId, playerId, feeM, threadId) =>
               setGameState((prev) =>
                 prev
-                  ? completeNegotiatedTransfer(prev, fromClubId, playerId, feeM, threadId, lang)
+                  ? completeNegotiatedSale(prev, toClubId, playerId, feeM, threadId, lang)
                   : prev
               )
             }
+            onAppealBoardWage={(playerName, wageK, pitch) => {
+              const res = appealBoardForWageSigning(gameState, playerName, wageK, pitch, lang);
+              setGameState(res.state);
+              return { approved: res.approved, chancePct: res.chancePct, message: res.message };
+            }}
             isSending={isSendingChat}
             errorMsg={chatErrorMsg}
           />
@@ -806,6 +1010,13 @@ export default function App() {
             clubStaff={gameState.clubStaff ?? createInitialClubStaff(userClub.reputation)}
             staffMarket={gameState.staffMarket ?? createInitialStaffMarket()}
             savedFormations={gameState.savedFormations ?? []}
+            activeSubView={squadSubView}
+            onChangeSubView={setSquadSubView}
+            onPromoteYouth={(prospectId, years, wageK) => {
+              const res = promoteYouthProspect(gameState, prospectId, years, wageK, lang);
+              if (res.promoted) setGameState(res.state);
+              return { promoted: res.promoted, message: res.message };
+            }}
             onToggleStarter={handleToggleStarter}
             onSwapPlayers={handleSwapPlayers}
             onUpdateTactics={handleUpdateTactics}
@@ -919,22 +1130,49 @@ export default function App() {
               if (res.accepted) setGameState(res.state);
               return res;
             }}
+            onOfferStaffRole={(playerId, role) => {
+              const res = offerStaffRoleToRetiringPlayer(gameState, playerId, role, lang);
+              if (res.accepted) setGameState(res.state);
+              return { accepted: res.accepted, message: res.message };
+            }}
           />
         )}
         {activeTab === 'transfers' && (
           <TransfersHub
             state={gameState}
             language={lang}
-            onSubmitBid={(fromClubId, playerId, feeM) =>
+            onSubmitBid={(fromClubId, playerId, feeM, installmentsM, installmentYears) =>
               setGameState((prev) =>
-                prev ? evaluateTransferBid(prev, fromClubId, playerId, feeM) : prev
+                prev
+                  ? evaluateTransferBid(
+                      prev,
+                      fromClubId,
+                      playerId,
+                      feeM,
+                      installmentsM,
+                      installmentYears
+                    )
+                  : prev
               )
             }
-            onCompleteBid={(bidId, finalFeeM) =>
-              setGameState((prev) =>
-                prev ? completeTransferBid(prev, bidId, finalFeeM) : prev
-              )
-            }
+            onCompleteBid={(bidId, finalFeeM, years, wageK, boardOverride) => {
+              const res = completeTransferBid(
+                gameState,
+                bidId,
+                finalFeeM,
+                years,
+                wageK,
+                lang,
+                boardOverride
+              );
+              if (res.accepted) setGameState(res.state);
+              return {
+                accepted: res.accepted,
+                message: res.message,
+                demandedWageK: res.demandedWageK,
+                boardBlocked: res.boardBlocked,
+              };
+            }}
             onToggleListing={(playerId, askingPriceM) =>
               setGameState((prev) => (prev ? toggleListPlayer(prev, playerId, askingPriceM) : prev))
             }
@@ -945,11 +1183,46 @@ export default function App() {
             }}
             onOpenManagerChat={handleMessageManager}
             onNegotiateAgent={handleNegotiateAgent}
-            onSignFreeAgent={(playerId, years, wageK, bonusM) => {
-              const res = signFreeAgent(gameState, playerId, years, wageK, bonusM, lang);
+            onSignFreeAgent={(playerId, years, wageK, bonusM, boardOverride) => {
+              const res = signFreeAgent(
+                gameState,
+                playerId,
+                years,
+                wageK,
+                bonusM,
+                lang,
+                boardOverride
+              );
               if (res.accepted) setGameState(res.state);
               return res;
             }}
+            onAppealBoardWage={(playerName, wageK, pitch) => {
+              const res = appealBoardForWageSigning(gameState, playerName, wageK, pitch, lang);
+              setGameState(res.state);
+              return { approved: res.approved, chancePct: res.chancePct, message: res.message };
+            }}
+          />
+        )}
+        {activeTab === 'finances' && (
+          <FinancesView
+            state={gameState}
+            language={lang}
+            onSetTicketPolicy={(policy) =>
+              setGameState((prev) => (prev ? setClubTicketPolicy(prev, policy) : prev))
+            }
+            onSetAcademyLevel={(level) =>
+              setGameState((prev) => (prev ? setClubAcademyLevel(prev, level) : prev))
+            }
+            onNegotiateSponsor={handleNegotiateSponsor}
+            onGoToStaff={() => {
+              setSquadSubView('staff');
+              setActiveTab('squad');
+            }}
+            onGoToYouth={() => {
+              setSquadSubView('youth');
+              setActiveTab('squad');
+            }}
+            onGoToClub={() => setActiveTab('club')}
           />
         )}
         {activeTab === 'matchday' && (
@@ -1013,5 +1286,6 @@ export default function App() {
         />
       )}
     </div>
+    </PersonProfileProvider>
   );
 }

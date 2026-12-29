@@ -467,6 +467,22 @@ export const TacticsPitchBoard: React.FC<TacticsPitchBoardProps> = ({
                     </span>
                   )}
                 </div>
+                {/* Live Stamina / Fitness Bar */}
+                <div
+                  className="mt-0.5 w-12 h-1.5 rounded-full bg-slate-950/90 border border-white/15 overflow-hidden shadow"
+                  title={`${language === 'pt-BR' ? 'Energia' : 'Stamina'}: ${p.fitness}%`}
+                >
+                  <div
+                    className={`h-full transition-all ${
+                      p.fitness >= 75
+                        ? 'bg-emerald-400'
+                        : p.fitness >= 55
+                          ? 'bg-amber-400'
+                          : 'bg-rose-500'
+                    }`}
+                    style={{ width: `${Math.max(8, Math.min(100, p.fitness))}%` }}
+                  />
+                </div>
               </div>
             );
           })}
@@ -535,10 +551,35 @@ export const TacticsPitchBoard: React.FC<TacticsPitchBoardProps> = ({
                     : 'bg-slate-950/70 border-slate-800 hover:bg-slate-800/60'
                 }`}
               >
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div className="font-semibold text-slate-100 truncate">{p.name}</div>
-                  <div className="text-[10px] text-slate-400">
-                    {p.position} • {p.age}y • Fit {p.fitness}%
+                  <div className="text-[10px] text-slate-400 flex items-center gap-1.5">
+                    <span>
+                      {p.position} • {p.age}y
+                    </span>
+                    <span
+                      className={`font-mono font-bold ${
+                        p.fitness >= 75
+                          ? 'text-emerald-400'
+                          : p.fitness >= 55
+                            ? 'text-amber-400'
+                            : 'text-rose-400'
+                      }`}
+                    >
+                      {p.fitness}%
+                    </span>
+                  </div>
+                  <div className="mt-1 w-full max-w-[110px] h-1 rounded-full bg-slate-900 overflow-hidden">
+                    <div
+                      className={`h-full ${
+                        p.fitness >= 75
+                          ? 'bg-emerald-400'
+                          : p.fitness >= 55
+                            ? 'bg-amber-400'
+                            : 'bg-rose-500'
+                      }`}
+                      style={{ width: `${Math.max(8, Math.min(100, p.fitness))}%` }}
+                    />
                   </div>
                 </div>
                 <span className="font-mono font-bold text-emerald-400 px-2 py-0.5 rounded bg-slate-900">

@@ -1,9 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { Club, GameState, Language, LeagueId, Player, Position } from '../types/game';
+import { Club, GameState, Language, LeagueId, Player, Position, TransferBid } from '../types/game';
 import { ClubBadge } from './ClubBadge';
+import { usePersonProfile } from './PersonProfileModal';
+import { WageBudgetGate } from './WageBudgetGate';
+import { computeTransferPrestigeGap } from '../engine/simulation';
+import { computeClubFinances } from '../engine/finances';
 import { getPlayerPersonality } from '../data/personalities';
 import { ALL_COUNTRIES, fairWeeklyWageK, getFreeAgentCompetition } from '../data/freeAgents';
-import { computeClubFinances } from '../engine/finances';
 import { t, translateArchetype } from '../i18n';
 import {
   Search,
@@ -16,13 +19,26 @@ import {
   DollarSign,
   UserPlus,
   Globe,
+  Compass,
 } from 'lucide-react';
 
 interface TransfersHubProps {
   state: GameState;
   language: Language;
-  onSubmitBid: (fromClubId: string, playerId: string, feeM: number) => void;
-  onCompleteBid: (bidId: string, finalFeeM: number) => void;
+  onSubmitBid: (
+    fromClubId: string,
+    playerId: string,
+    feeM: number,
+    installmentsM?: number,
+    installmentYears?: number
+  ) => void;
+  onCompleteBid: (
+    bidId: string,
+    finalFeeM: number,
+    years?: number,
+    wageK?: number,
+    boardOverride?: boolean
+  ) => { accepted: boolean; message: string; demandedWageK?: number; boardBlocked?: boolean };
   onToggleListing: (playerId: string, askingPriceM: number) => void;
   onRespondOffer: (
     offerId: string,
@@ -35,11 +51,23 @@ interface TransfersHubProps {
     playerId: string,
     years: number,
     wageK: number,
-    bonusM: number
-  ) => { accepted: boolean; message: string; demandedWageK?: number; demandedBonusM?: number };
+    bonusM: number,
+    boardOverride?: boolean
+  ) => {
+    accepted: boolean;
+    message: string;
+    demandedWageK?: number;
+    demandedBonusM?: number;
+    boardBlocked?: boolean;
+  };
+  onAppealBoardWage: (
+    playerName: string,
+    wageK: number,
+    pitch: string
+  ) => { approved: boolean; chancePct: number; message: string };
 }
 
-type TransferSubTab = 'market' | 'free_agents' | 'bids' | 'sell' | 'offers' | 'history';
+type TransferSubTab = 'market' | 'scout_reports' | 'free_agents' | 'bids' | 'sell' | 'offers' | 'history';
 
 export const TransfersHub: React.FC<TransfersHubProps> = ({
   state,
@@ -51,6 +79,7 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
   onOpenManagerChat,
   onNegotiateAgent,
   onSignFreeAgent,
+  onAppealBoardWage,
 }) => {
   const [askInputs, setAskInputs] = useState<Record<string, number>>({});
   const [counterInputs, setCounterInputs] = useState<Record<string, number>>({});
@@ -63,7 +92,10 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
   const [faWageK, setFaWageK] = useState<number>(35);
   const [faBonusM, setFaBonusM] = useState<number>(0);
   const [faFeedback, setFaFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [faBoardBlocked, setFaBoardBlocked] = useState(false);
+  const [faAppealTried, setFaAppealTried] = useState(false);
   const isPt = language === 'pt-BR';
+  const { openPlayerProfile, openPlayerByName, openManagerProfile } = usePersonProfile();
   const [subTab, setSubTab] = useState<TransferSubTab>('market');
   const [search, setSearch] = useState('');
   const [posFilter, setPosFilter] = useState<'ALL' | Position>('ALL');
@@ -82,6 +114,16 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
   // Active bid modal target
   const [bidTarget, setBidTarget] = useState<{ club: Club; player: Player } | null>(null);
   const [bidAmount, setBidAmount] = useState<number>(10);
+  const [bidInstallments, setBidInstallments] = useState<number>(0);
+  const [bidInstYears, setBidInstYears] = useState<1 | 2 | 3>(3);
+
+  // Review Counter-Offer & Player Contract Negotiation modal
+  const [reviewBid, setReviewBid] = useState<TransferBid | null>(null);
+  const [contractYears, setContractYears] = useState<number>(3);
+  const [contractWageK, setContractWageK] = useState<number>(25);
+  const [contractFeedback, setContractFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [bidBoardBlocked, setBidBoardBlocked] = useState(false);
+  const [bidAppealTried, setBidAppealTried] = useState(false);
 
   const userClub = state.clubs[state.userClubId];
   const bids = state.transferBids ?? [];
@@ -255,18 +297,23 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
     setFaWageK(Math.max(p.wageK, fairWeeklyWageK(p.rating, p.age)));
     setFaBonusM(comp.level === 'high' ? 1.5 : comp.level === 'medium' ? 0.5 : 0);
     setFaFeedback(null);
+    setFaBoardBlocked(false);
+    setFaAppealTried(false);
   };
 
-  const handleSubmitFa = () => {
+  const handleSubmitFa = (boardOverride = false) => {
     if (!faTarget) return;
-    const res = onSignFreeAgent(faTarget.id, faYears, faWageK, faBonusM);
+    const res = onSignFreeAgent(faTarget.id, faYears, faWageK, faBonusM, boardOverride);
     setFaFeedback({ ok: res.accepted, text: res.message });
+    setFaBoardBlocked(Boolean(res.boardBlocked));
     if (res.demandedWageK) setFaWageK(res.demandedWageK);
     if (res.demandedBonusM !== undefined) setFaBonusM(Math.min(userClub.budgetM, res.demandedBonusM));
     if (res.accepted) {
       setTimeout(() => {
         setFaTarget(null);
         setFaFeedback(null);
+        setFaBoardBlocked(false);
+        setFaAppealTried(false);
       }, 1000);
     }
   };
@@ -306,12 +353,21 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
 
   const openBidModal = (club: Club, player: Player) => {
     setBidTarget({ club, player });
-    setBidAmount(Number(Math.min(userClub.budgetM, Math.max(1, player.valueM)).toFixed(1)));
+    setBidAmount(Number(Math.min(userClub.budgetM, Math.max(0.5, player.valueM)).toFixed(1)));
+    setBidInstallments(0);
+    setBidInstYears(3);
   };
 
   const handleConfirmBid = () => {
     if (!bidTarget) return;
-    onSubmitBid(bidTarget.club.id, bidTarget.player.id, bidAmount);
+    const totalDeferredM = Number((bidInstallments * bidInstYears).toFixed(1));
+    onSubmitBid(
+      bidTarget.club.id,
+      bidTarget.player.id,
+      bidAmount,
+      totalDeferredM,
+      bidInstYears
+    );
     setBidTarget(null);
     setSubTab('bids');
   };
@@ -328,6 +384,11 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                 'free_agents',
                 `${isPt ? 'Agentes Livres' : 'Free Agents'} (${freeAgents.length})`,
                 <UserPlus className="w-3.5 h-3.5" key="fa" />,
+              ],
+              [
+                'scout_reports',
+                `${isPt ? 'Relatórios do Olheiro' : 'Scout Reports'}${(state.scoutReports?.length ?? 0) > 0 ? ` (${state.scoutReports!.length})` : ''}`,
+                <Compass className="w-3.5 h-3.5" key="sr" />,
               ],
               [
                 'bids',
@@ -368,55 +429,182 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
         </div>
       </div>
 
-      {/* Club Finances & Weekly Wage / Staff Budget Breakdown */}
-      {(() => {
-        const fin = computeClubFinances(
-          userClub,
-          state.clubStaff ?? [],
-          state.leagues[state.userLeagueId]
-        );
-        return (
-          <div className="bg-slate-900/70 border border-slate-800 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-4">
-              <div>
-                <span className="text-slate-400">{isPt ? 'Folha Elenco' : 'Player Wages'}: </span>
-                <strong className="font-mono text-slate-100">£{fin.playerWagesK}k/w</strong>
+      {/* SUB-TAB: SCOUT REPORTS */}
+      {subTab === 'scout_reports' && (
+        <div className="space-y-4">
+          {(!state.scoutReports || state.scoutReports.length === 0) ? (
+            <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-10 text-center space-y-2">
+              <Compass className="w-8 h-8 text-slate-600 mx-auto" />
+              <div className="text-sm font-bold text-slate-200">
+                {isPt ? 'Nenhum relatório de olheiro ainda' : 'No Scout Reports Yet'}
               </div>
-              <div>
-                <span className="text-slate-400">{isPt ? 'Comissão Técnica' : 'Staff Wages'}: </span>
-                <strong className="font-mono text-slate-100">£{fin.staffWagesK}k/w</strong>
-              </div>
-              <div>
-                <span className="text-slate-400">{isPt ? 'Teto Salarial' : 'Wage Budget'}: </span>
-                <strong
-                  className={`font-mono ${fin.overWageBudget ? 'text-rose-400' : 'text-sky-300'}`}
-                >
-                  £{fin.totalWagesK}k / £{fin.wageBudgetK}k
-                </strong>
-              </div>
-              <div>
-                <span className="text-slate-400">{isPt ? 'Receita Semanal' : 'Weekly Revenue'}: </span>
-                <strong className="font-mono text-emerald-300">£{fin.weeklyIncomeK}k/w</strong>
-              </div>
+              <p className="text-xs text-slate-400 max-w-md mx-auto">
+                {isPt
+                  ? 'Converse com seu Chefe de Olheiros em Contatos e Comunicação para pedir indicações de jogadores — todos os nomes sugeridos aparecerão aqui prontos para clicar e negociar.'
+                  : 'Chat with your Chief Scout in Contacts & Comms to request player recommendations — every suggested player will automatically appear here for one-click scouting and bidding.'}
+              </p>
             </div>
-
-            <div className="flex items-center gap-2 font-mono">
-              <span className="text-slate-400 font-sans">
-                {isPt ? 'Fluxo Semanal' : 'Net Weekly'}:
-              </span>
-              <span
-                className={`px-2 py-0.5 rounded-lg font-bold border ${
-                  fin.netWeeklyK >= 0
-                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                }`}
+          ) : (
+            state.scoutReports.map((rep) => (
+              <div
+                key={rep.id}
+                className="bg-slate-900/80 border border-slate-800 rounded-2xl overflow-hidden"
               >
-                {fin.netWeeklyK >= 0 ? '+' : ''}£{fin.netWeeklyK}k/w ({fin.netWeeklyM >= 0 ? '+' : ''}£{fin.netWeeklyM}M)
-              </span>
-            </div>
-          </div>
-        );
-      })()}
+                <div className="px-4 py-3 bg-slate-950/60 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-bold text-emerald-400 flex items-center gap-1.5">
+                      <Compass className="w-3.5 h-3.5" />
+                      {isPt ? `Relatório • Rodada ${rep.week}` : `Scout Report • Week ${rep.week}`}{' '}
+                      <span className="text-slate-500 font-normal">({rep.season})</span>
+                    </div>
+                    <div className="text-xs text-slate-300 mt-0.5 italic">
+                      &ldquo;{rep.query}&rdquo;
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300">
+                    {Array.from(new Map(rep.players.map((p) => [p.playerName.toLowerCase(), p])).values()).length}{' '}
+                    {isPt ? 'jogadores' : 'players'}
+                  </span>
+                </div>
+                {rep.summary && (
+                  <div className="px-4 py-2.5 text-xs text-slate-300 bg-slate-950/30 border-b border-slate-800/70 leading-relaxed whitespace-pre-line">
+                    {rep.summary}
+                  </div>
+                )}
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="text-[10px] uppercase tracking-wider text-slate-500 border-b border-slate-800/80">
+                        <th className="px-4 py-2 text-left">{isPt ? 'Jogador' : 'Player'}</th>
+                        <th className="px-3 py-2 text-left">{isPt ? 'Clube' : 'Club'}</th>
+                        <th className="px-2.5 py-2 text-center">Pos</th>
+                        <th className="px-2.5 py-2 text-center">{isPt ? 'Idade' : 'Age'}</th>
+                        <th className="px-2.5 py-2 text-center">OVR</th>
+                        <th className="px-3 py-2 text-right">{isPt ? 'Valor' : 'Value'}</th>
+                        <th className="px-4 py-2 text-right">{isPt ? 'Ações' : 'Actions'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {Array.from(
+                        new Map(rep.players.map((p) => [p.playerName.toLowerCase(), p])).values()
+                      ).map((sp) => {
+                        const alreadyOwn = userClub.players.some((pl) => pl.id === sp.playerId);
+                        let liveClub: Club | undefined = sp.clubId ? state.clubs[sp.clubId] : undefined;
+                        let livePlayer: Player | undefined = liveClub?.players.find(
+                          (pl) => pl.id === sp.playerId
+                        );
+                        if (!livePlayer && !alreadyOwn) {
+                          for (const c of Object.values(state.clubs)) {
+                            const found = c.players.find((pl) => pl.id === sp.playerId);
+                            if (found) {
+                              liveClub = c;
+                              livePlayer = found;
+                              break;
+                            }
+                          }
+                        }
+                        const liveFa = !livePlayer
+                          ? (state.freeAgents ?? []).find((fa) => fa.id === sp.playerId)
+                          : undefined;
+
+                        return (
+                          <tr key={sp.playerId} className="hover:bg-slate-800/40 transition">
+                            <td className="px-4 py-2.5">
+                              <button
+                                onClick={() => {
+                                  if (livePlayer && liveClub) openPlayerProfile(livePlayer, liveClub);
+                                  else if (liveFa) openPlayerProfile(liveFa, undefined);
+                                  else openPlayerByName(sp.playerName);
+                                }}
+                                className="font-semibold text-slate-100 hover:text-emerald-300 hover:underline cursor-pointer text-left"
+                              >
+                                {sp.playerName}
+                              </button>
+                              {sp.nationality && (
+                                <div className="text-[10px] text-slate-500">{sp.nationality}</div>
+                              )}
+                            </td>
+                            <td className="px-3 py-2.5">
+                              {liveClub ? (
+                                <div className="flex items-center gap-2">
+                                  <ClubBadge club={liveClub} size="xs" />
+                                  <span className="text-slate-300 truncate max-w-[140px]">
+                                    {liveClub.name}
+                                  </span>
+                                </div>
+                              ) : liveFa ? (
+                                <span className="text-emerald-400 font-semibold">
+                                  {isPt ? 'Agente Livre' : 'Free Agent'}
+                                </span>
+                              ) : (
+                                <span className="text-slate-400">{sp.clubName}</span>
+                              )}
+                            </td>
+                            <td className="px-2.5 py-2.5 text-center font-mono font-bold text-slate-300">
+                              {sp.position}
+                            </td>
+                            <td className="px-2.5 py-2.5 text-center font-mono text-slate-400">
+                              {livePlayer?.age ?? liveFa?.age ?? sp.age}
+                            </td>
+                            <td className="px-2.5 py-2.5 text-center font-mono font-bold text-emerald-400">
+                              {livePlayer?.rating ?? liveFa?.rating ?? sp.rating}
+                            </td>
+                            <td className="px-3 py-2.5 text-right font-mono text-slate-200">
+                              {liveFa ? (
+                                <span className="text-emerald-400 font-bold">FREE</span>
+                              ) : (
+                                <>
+                                  £{livePlayer?.valueM ?? sp.valueM}M
+                                  <div className="text-[10px] text-slate-500">
+                                    £{livePlayer?.wageK ?? sp.wageK}k/w
+                                  </div>
+                                </>
+                              )}
+                            </td>
+                            <td className="px-4 py-2.5 text-right">
+                              {alreadyOwn ? (
+                                <span className="text-[11px] font-bold text-emerald-400">
+                                  {isPt ? 'No Elenco' : 'In Squad'}
+                                </span>
+                              ) : liveClub && livePlayer ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <button
+                                    onClick={() => openBidModal(liveClub!, livePlayer!)}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 font-semibold cursor-pointer"
+                                  >
+                                    {t(language, 'tr_make_bid')}
+                                  </button>
+                                  <button
+                                    onClick={() => onNegotiateAgent(liveClub!.id, livePlayer!.id)}
+                                    className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <MessageSquare className="w-3 h-3" />
+                                    {isPt ? 'Agente' : 'Agent'}
+                                  </button>
+                                </div>
+                              ) : liveFa ? (
+                                <button
+                                  onClick={() => openFaModal(liveFa)}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 font-semibold cursor-pointer"
+                                >
+                                  {isPt ? 'Propor Contrato' : 'Offer Contract'}
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-500">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
 
       {/* SUB-TAB 1: SCOUT & TRANSFER MARKET */}
       {subTab === 'market' && (
@@ -499,7 +687,12 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                 {marketPlayers.map(({ club, player }) => (
                   <tr key={player.id} className="hover:bg-slate-800/40 transition">
                     <td className="px-4 py-2.5">
-                      <div className="font-semibold text-slate-100">{player.name}</div>
+                      <button
+                        onClick={() => openPlayerProfile(player, club)}
+                        className="font-semibold text-slate-100 hover:text-emerald-300 hover:underline cursor-pointer text-left"
+                      >
+                        {player.name}
+                      </button>
                       <div className="text-[10px] text-indigo-300/80">
                         {translateArchetype(getPlayerPersonality(player).archetype, language)}
                         {player.traits && player.traits.length > 0 ? ` • ${player.traits[0]}` : ''}
@@ -643,7 +836,12 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                   return (
                     <tr key={p.id} className="hover:bg-slate-800/40 transition">
                       <td className="px-4 py-2.5">
-                        <div className="font-semibold text-slate-100">{p.name}</div>
+                        <button
+                          onClick={() => openPlayerProfile(p)}
+                          className="font-semibold text-slate-100 hover:text-emerald-300 hover:underline cursor-pointer text-left"
+                        >
+                          {p.name}
+                        </button>
                         <div className="text-[10px] text-indigo-300/80">
                           {translateArchetype(getPlayerPersonality(p).archetype, language)}
                           {p.traits && p.traits.length > 0 ? ` • ${p.traits[0]}` : ''}
@@ -688,10 +886,88 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
 
       {/* SUB-TAB 2: ACTIVE BIDS & NEGOTIATIONS */}
       {subTab === 'bids' && (
-        <div className="space-y-3">
+        <div className="space-y-4">
+          {/* Also surface live Incoming Offers from other clubs right here so nothing gets missed */}
+          {pendingOffers.length > 0 && (
+            <div className="bg-indigo-950/35 border border-indigo-500/35 rounded-2xl p-4 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold text-indigo-300 flex items-center gap-1.5">
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  {isPt
+                    ? `Propostas Recebidas de Outros Clubes (${pendingOffers.length})`
+                    : `Incoming Offers From Other Clubs (${pendingOffers.length})`}
+                </div>
+                <button
+                  onClick={() => setSubTab('offers')}
+                  className="text-[11px] font-semibold text-indigo-300 hover:text-indigo-200 underline cursor-pointer"
+                >
+                  {isPt ? 'Gerenciar todas →' : 'Manage all →'}
+                </button>
+              </div>
+              <div className="space-y-2">
+                {pendingOffers.map((o) => {
+                  const buyer = state.clubs[o.fromClubId];
+                  return (
+                    <div
+                      key={o.id}
+                      className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {buyer && <ClubBadge club={buyer} size="xs" />}
+                        <div className="min-w-0">
+                          <div className="font-bold text-slate-100">
+                            {o.fromClubName}{' '}
+                            <span className="text-slate-400 font-normal">
+                              {isPt ? 'ofereceu' : 'offered'}
+                            </span>{' '}
+                            <span className="font-mono text-emerald-400">£{o.offerM}M</span>{' '}
+                            <span className="text-slate-400 font-normal">
+                              {isPt ? 'por' : 'for'}
+                            </span>{' '}
+                            <span className="text-slate-100">{o.playerName}</span>{' '}
+                            <span className="text-[11px] font-mono text-slate-400">
+                              ({o.position}, {o.rating} OVR)
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          onClick={() => setOfferFeedback(onRespondOffer(o.id, 'accept'))}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] cursor-pointer"
+                        >
+                          {isPt ? `Aceitar (£${o.offerM}M)` : `Accept (£${o.offerM}M)`}
+                        </button>
+                        <button
+                          onClick={() => onOpenManagerChat(o.fromClubId)}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-300 font-semibold text-[11px] cursor-pointer"
+                        >
+                          {isPt ? 'Negociar' : 'Chat'}
+                        </button>
+                        <button
+                          onClick={() => setOfferFeedback(onRespondOffer(o.id, 'decline'))}
+                          className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-300 text-[11px] cursor-pointer"
+                        >
+                          {isPt ? 'Recusar' : 'Decline'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              {offerFeedback && (
+                <div className="text-xs text-emerald-300 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
+                  {offerFeedback}
+                </div>
+              )}
+            </div>
+          )}
+
           {bids.length === 0 ? (
             <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
-              No transfer bids yet. Browse the Scout &amp; Market tab to submit an official bid!
+              {isPt
+                ? 'Nenhuma proposta de compra ativa. Use a aba Mercado para enviar uma proposta oficial!'
+                : 'No outgoing transfer bids yet. Browse the Scout & Market tab to submit an official bid!'}
             </div>
           ) : (
             bids.map((b) => {
@@ -721,35 +997,76 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                       </span>
                     </div>
                     <p className="text-xs text-slate-300">{b.sellerMessage}</p>
+                    {(b.status === 'countered' || b.status === 'accepted') && (() => {
+                      const isC = b.status === 'countered';
+                      const up = isC ? b.counterUpfrontM ?? b.counterFeeM ?? 0 : b.offeredFeeM;
+                      const inst = isC ? b.counterInstallmentsM ?? 0 : b.installmentsM ?? 0;
+                      const yrs = isC ? b.counterInstallmentYears ?? 2 : b.installmentYears ?? 3;
+                      const perYr = inst > 0 ? Number((inst / yrs).toFixed(2)) : 0;
+                      return (
+                        <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] font-mono">
+                          <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-emerald-300">
+                            {isPt ? 'À vista' : 'Upfront'}: £{up}M
+                          </span>
+                          {inst > 0 && (
+                            <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-sky-300">
+                              {isPt ? 'Parcelas' : 'Installments'}: £{perYr}M/{isPt ? 'ano' : 'yr'} × {yrs} (£{inst}M)
+                            </span>
+                          )}
+                          {b.demandedWageK && (
+                            <span className="px-2 py-0.5 rounded bg-slate-950 border border-slate-800 text-amber-300">
+                              {isPt ? 'Salário est.' : 'Est. wage'}: ~£{b.demandedWageK}k/w
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
                     {b.status === 'accepted' && (
                       <button
                         disabled={userClub.budgetM < b.offeredFeeM}
-                        onClick={() => onCompleteBid(b.id, b.offeredFeeM)}
+                        onClick={() => {
+                          const sellerPlayer = seller?.players.find((pl) => pl.id === b.playerId);
+                          setReviewBid(b);
+                          setContractYears(b.age >= 33 ? 2 : 3);
+                          setContractWageK(
+                            b.demandedWageK ?? sellerPlayer?.wageK ?? fairWeeklyWageK(b.rating, b.age)
+                          );
+                          setContractFeedback(null);
+                        }}
                         className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
                       >
                         <CheckCircle2 className="w-4 h-4" />
-                        Sign for £{b.offeredFeeM}M
+                        {isPt ? 'Negociar Salário e Assinar' : 'Negotiate Terms & Sign'}
                       </button>
                     )}
                     {b.status === 'countered' && b.counterFeeM !== undefined && (
                       <>
                         <button
-                          disabled={userClub.budgetM < b.counterFeeM}
-                          onClick={() => onCompleteBid(b.id, b.counterFeeM!)}
-                          className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                          onClick={() => {
+                            const sellerPlayer = seller?.players.find((pl) => pl.id === b.playerId);
+                            setReviewBid(b);
+                            setContractYears(b.age >= 33 ? 2 : 3);
+                            setContractWageK(
+                              b.demandedWageK ?? sellerPlayer?.wageK ?? fairWeeklyWageK(b.rating, b.age)
+                            );
+                            setContractFeedback(null);
+                          }}
+                          className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
                         >
                           <CheckCircle2 className="w-4 h-4" />
-                          Accept Counter (£{b.counterFeeM}M)
+                          {isPt
+                            ? `Ver Contraproposta (£${b.counterFeeM}M)`
+                            : `Review Counter (£${b.counterFeeM}M)`}
                         </button>
                         <button
                           onClick={() => onNegotiateAgent(b.fromClubId, b.playerId)}
                           className="px-3 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 text-indigo-300 border border-indigo-500/30 font-semibold text-xs flex items-center gap-1.5 cursor-pointer"
                         >
                           <MessageSquare className="w-3.5 h-3.5" />
-                          Haggle (AI)
+                          {isPt ? 'Negociar (IA)' : 'Haggle (AI)'}
                         </button>
                       </>
                     )}
@@ -1167,13 +1484,19 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
 
                         {/* Center: Sacked -> Hired */}
                         <div className="flex items-center gap-2 flex-1 min-w-[260px] justify-start md:justify-center">
-                          <span className="px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/25 text-rose-300 line-through truncate max-w-[150px]">
+                          <button
+                            onClick={() => openManagerProfile(item.oldManager)}
+                            className="px-2 py-0.5 rounded bg-rose-500/10 border border-rose-500/25 text-rose-300 line-through truncate max-w-[150px] hover:underline cursor-pointer"
+                          >
                             {item.oldManager}
-                          </span>
+                          </button>
                           <ArrowRight className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold truncate max-w-[150px]">
+                          <button
+                            onClick={() => openManagerProfile(item.newManager, item.club)}
+                            className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-bold truncate max-w-[150px] hover:underline cursor-pointer"
+                          >
                             {item.newManager}
-                          </span>
+                          </button>
                         </div>
 
                         {/* Right: Label */}
@@ -1232,7 +1555,12 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
 
                         <div>
                           <div className="font-bold text-slate-100 flex items-center gap-1.5">
-                            <span>{tr.playerName}</span>
+                            <button
+                              onClick={() => openPlayerByName(tr.playerName)}
+                              className="hover:text-emerald-300 hover:underline cursor-pointer text-left"
+                            >
+                              {tr.playerName}
+                            </button>
                             <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 text-slate-300">
                               {tr.position}
                             </span>
@@ -1337,47 +1665,359 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
             </div>
 
             <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 text-xs flex justify-between">
-              <span className="text-slate-400">Estimated Market Value</span>
+              <span className="text-slate-400">
+                {isPt ? 'Valor Estimado de Mercado' : 'Estimated Market Value'}
+              </span>
               <span className="font-mono font-bold text-slate-100">£{bidTarget.player.valueM}M</span>
             </div>
 
+            {(() => {
+              const pr = computeTransferPrestigeGap(
+                userClub,
+                bidTarget.club,
+                state.leagues[userClub.leagueId],
+                state.leagues[bidTarget.club.leagueId],
+                bidTarget.player.rating
+              );
+              if (pr.difficulty === 'very_hard' || pr.difficulty === 'hard') {
+                return (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 leading-relaxed">
+                    {isPt
+                      ? `⚠️ Negociação difícil: sair do ${bidTarget.club.name} (${state.leagues[bidTarget.club.leagueId]?.shortName}) para o ${userClub.name} (${state.leagues[userClub.leagueId]?.shortName}) será um passo atrás — converse com o agente para sondar o que seria necessário.`
+                      : `⚠️ Tough sell: stepping down from ${bidTarget.club.name} (${state.leagues[bidTarget.club.leagueId]?.shortName}) to ${userClub.name} (${state.leagues[userClub.leagueId]?.shortName}) will be very hard to pull off — talk to his agent to gauge what it would take.`}
+                  </div>
+                );
+              }
+              if (pr.difficulty === 'step_up') {
+                return (
+                  <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/35 text-[11px] text-emerald-200">
+                    {isPt
+                      ? `✨ Salto na carreira: ${bidTarget.player.name} vê o ${userClub.name} como um grande passo à frente.`
+                      : `✨ Step-up appeal: ${bidTarget.player.name} views ${userClub.name} as an exciting step up.`}
+                  </div>
+                );
+              }
+              return null;
+            })()}
+
             <div>
               <div className="flex justify-between text-xs mb-1.5">
-                <span className="text-slate-400">Your Transfer Offer</span>
+                <span className="text-slate-400">
+                  {isPt ? 'Pagamento à Vista (£M)' : 'Upfront Cash Offer (£M)'}
+                </span>
                 <span className="font-mono font-bold text-emerald-400">
-                  £{bidAmount}M <span className="text-slate-500">(Budget: £{userClub.budgetM}M)</span>
+                  £{bidAmount}M <span className="text-slate-500">({isPt ? 'Caixa' : 'Budget'}: £{userClub.budgetM}M)</span>
                 </span>
               </div>
               <input
                 type="number"
-                min={0.5}
-                max={Math.max(1, userClub.budgetM)}
+                min={0}
+                max={Math.max(0, userClub.budgetM)}
                 step={0.5}
                 value={bidAmount}
-                onChange={(e) => setBidAmount(Math.max(0.5, Number(e.target.value)))}
+                onChange={(e) => setBidAmount(Math.max(0, Number(e.target.value)))}
                 className="w-full px-3 py-2.5 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono focus:outline-none focus:border-emerald-500"
               />
             </div>
+
+            {(() => {
+              const fin = computeClubFinances(
+                userClub,
+                state.clubStaff ?? [],
+                state.leagues[state.userLeagueId],
+                state
+              );
+              const maxTotalInst = fin.maxNewInstallmentsM;
+              const maxPerYear = Number((maxTotalInst / bidInstYears).toFixed(1));
+              const clampedPerYear = Math.min(bidInstallments, maxPerYear);
+              const totalDeferred = Number((clampedPerYear * bidInstYears).toFixed(1));
+              const totalPkg = Number((bidAmount + totalDeferred).toFixed(1));
+              return (
+                <div className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800 space-y-2.5">
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-300 font-semibold">
+                      {isPt ? 'Parcela Anual (£M/ano)' : 'Yearly Installment (£M/yr)'}
+                    </span>
+                    <span className="font-mono text-sky-300 font-bold">
+                      +£{totalDeferred}M{' '}
+                      <span className="text-slate-500">
+                        (max £{maxPerYear}M/{isPt ? 'ano' : 'yr'})
+                      </span>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-12 gap-2 items-center">
+                    <input
+                      type="number"
+                      min={0}
+                      max={maxPerYear}
+                      step={0.5}
+                      value={clampedPerYear}
+                      onChange={(e) =>
+                        setBidInstallments(Math.max(0, Math.min(maxPerYear, Number(e.target.value))))
+                      }
+                      className="col-span-6 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-xs font-mono focus:outline-none focus:border-sky-500"
+                    />
+                    <div className="col-span-6 grid grid-cols-3 gap-1">
+                      {([1, 2, 3] as const).map((yr) => (
+                        <button
+                          key={yr}
+                          type="button"
+                          onClick={() => {
+                            setBidInstYears(yr);
+                            const nextMax = Number((maxTotalInst / yr).toFixed(1));
+                            if (bidInstallments > nextMax) setBidInstallments(nextMax);
+                          }}
+                          className={`py-1.5 rounded-lg text-[11px] font-mono font-bold border cursor-pointer ${
+                            bidInstYears === yr
+                              ? 'bg-sky-500/20 text-sky-200 border-sky-500/50'
+                              : 'bg-slate-900 text-slate-400 border-slate-800'
+                          }`}
+                        >
+                          {yr}{isPt ? 'a' : 'y'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between text-[11px] text-slate-400 pt-0.5">
+                    <span>
+                      {isPt ? 'Pacote Total' : 'Total Package'}:{' '}
+                      <strong className="font-mono text-emerald-300">£{totalPkg}M</strong>
+                    </span>
+                    {clampedPerYear > 0 && (
+                      <span className="font-mono text-amber-300">
+                        -£{clampedPerYear}M/{isPt ? 'ano' : 'yr'} × {bidInstYears} = £{totalDeferred}M
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 onClick={() => setBidTarget(null)}
                 className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
               >
-                Cancel
+                {isPt ? 'Cancelar' : 'Cancel'}
               </button>
               <button
-                disabled={bidAmount > userClub.budgetM || bidAmount <= 0}
+                disabled={bidAmount > userClub.budgetM || bidAmount + bidInstallments <= 0}
                 onClick={handleConfirmBid}
                 className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
               >
                 <ArrowLeftRight className="w-3.5 h-3.5" />
-                Submit Official Bid
+                {isPt ? 'Enviar Proposta Oficial' : 'Submit Official Bid'}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Review Counter-Offer & Negotiate Player Contract Modal */}
+      {reviewBid && (() => {
+        const isCounter = reviewBid.status === 'countered';
+        const upfrontM = isCounter
+          ? reviewBid.counterUpfrontM ?? reviewBid.counterFeeM ?? 0
+          : reviewBid.offeredFeeM;
+        const instM = isCounter
+          ? reviewBid.counterInstallmentsM ?? 0
+          : reviewBid.installmentsM ?? 0;
+        const instYrs = isCounter
+          ? reviewBid.counterInstallmentYears ?? 2
+          : reviewBid.installmentYears ?? 3;
+        const perYrM = instM > 0 ? Number((instM / instYrs).toFixed(2)) : 0;
+        const totalM = Number((upfrontM + instM).toFixed(1));
+        const sellerClub = state.clubs[reviewBid.fromClubId];
+        const targetPlayer = sellerClub?.players.find((pl) => pl.id === reviewBid.playerId);
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-slate-900 border border-slate-700 rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2.5">
+                  {sellerClub && <ClubBadge club={sellerClub} size="md" />}
+                  <div>
+                    <h3 className="font-bold text-base text-slate-100">{reviewBid.playerName}</h3>
+                    <p className="text-xs text-slate-400">
+                      {reviewBid.fromClubName} • {reviewBid.position} • {reviewBid.rating} OVR • {reviewBid.age}y
+                    </p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setReviewBid(null)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <XCircle className="w-5 h-5" />
+                </button>
+              </div>
+
+              {/* Full Club-to-Club Deal Breakdown */}
+              <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
+                <div className="text-[10px] uppercase tracking-wider font-bold text-slate-400">
+                  {isCounter
+                    ? isPt
+                      ? 'Detalhes da Contraproposta do Clube'
+                      : 'Full Club Counter-Offer Breakdown'
+                    : isPt
+                    ? 'Acordo entre Clubes'
+                    : 'Agreed Club-to-Club Deal'}
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">{isPt ? 'Pagamento à Vista' : 'Upfront Cash'}</span>
+                  <span
+                    className={`font-mono font-bold ${
+                      upfrontM > userClub.budgetM ? 'text-rose-400' : 'text-emerald-400'
+                    }`}
+                  >
+                    £{upfrontM}M{' '}
+                    <span className="text-slate-500 font-normal">
+                      ({isPt ? 'Caixa' : 'Budget'}: £{userClub.budgetM}M)
+                    </span>
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">{isPt ? 'Parcelas Anuais' : 'Yearly Installments'}</span>
+                  <span className="font-mono font-bold text-sky-300">
+                    {instM > 0
+                      ? `£${perYrM}M/${isPt ? 'ano' : 'yr'} × ${instYrs} (£${instM}M)`
+                      : isPt
+                      ? 'Nenhuma'
+                      : 'None'}
+                  </span>
+                </div>
+                <div className="flex justify-between pt-1.5 border-t border-slate-800 font-bold">
+                  <span className="text-slate-200">{isPt ? 'Pacote Total' : 'Total Transfer Package'}</span>
+                  <span className="font-mono text-amber-300">£{totalM}M</span>
+                </div>
+              </div>
+
+              {/* Player Personal Terms Negotiation */}
+              <div className="space-y-3">
+                <div className="text-[10px] uppercase tracking-wider font-bold text-indigo-300">
+                  {isPt ? 'Termos Pessoais com o Jogador' : 'Personal Terms (Player Contract)'}
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1.5">
+                    {isPt ? 'Duração do Contrato (1–5 anos)' : 'Contract Length (1–5 years)'}
+                  </label>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {[1, 2, 3, 4, 5].map((y) => (
+                      <button
+                        key={y}
+                        onClick={() => setContractYears(y)}
+                        className={`py-2 rounded-lg text-xs font-mono font-bold border cursor-pointer ${
+                          contractYears === y
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                            : 'bg-slate-950 text-slate-400 border-slate-800'
+                        }`}
+                      >
+                        {y}{isPt ? 'a' : 'y'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-xs mb-1">
+                    <span className="text-slate-400">
+                      {isPt ? 'Salário Semanal Oferecido (£k/sem)' : 'Offered Weekly Wage (£k/w)'}
+                    </span>
+                    <span className="font-mono text-slate-400">
+                      {targetPlayer
+                        ? `${isPt ? 'Atual' : 'Current'}: £${targetPlayer.wageK}k/w`
+                        : ''}
+                    </span>
+                  </div>
+                  <input
+                    type="number"
+                    min={5}
+                    max={500}
+                    step={2}
+                    value={contractWageK}
+                    onChange={(e) => {
+                      setContractWageK(Math.max(5, Number(e.target.value)));
+                      setBidBoardBlocked(false);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                {/* Club Wage Budget & Board Appeal Gate */}
+                <WageBudgetGate
+                  state={state}
+                  language={language}
+                  offeredWageK={contractWageK}
+                  boardBlocked={bidBoardBlocked}
+                  appealAttempted={bidAppealTried}
+                  onAppeal={(pitch) => {
+                    setBidAppealTried(true);
+                    const appeal = onAppealBoardWage(reviewBid.playerName, contractWageK, pitch);
+                    if (appeal.approved) {
+                      const res = onCompleteBid(reviewBid.id, totalM, contractYears, contractWageK, true);
+                      setContractFeedback({ ok: res.accepted, text: `${appeal.message} ${res.message}` });
+                      setBidBoardBlocked(false);
+                      if (res.accepted) {
+                        setTimeout(() => {
+                          setReviewBid(null);
+                          setContractFeedback(null);
+                          setBidAppealTried(false);
+                        }, 1100);
+                      }
+                    } else {
+                      setContractFeedback({ ok: false, text: appeal.message });
+                    }
+                  }}
+                />
+              </div>
+
+              {contractFeedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs border ${
+                    contractFeedback.ok
+                      ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                      : 'bg-amber-500/15 border-amber-500/40 text-amber-200'
+                  }`}
+                >
+                  {contractFeedback.text}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  onClick={() => {
+                    setReviewBid(null);
+                    setBidBoardBlocked(false);
+                    setBidAppealTried(false);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
+                >
+                  {isPt ? 'Cancelar' : 'Cancel'}
+                </button>
+                <button
+                  disabled={upfrontM > userClub.budgetM}
+                  onClick={() => {
+                    const res = onCompleteBid(reviewBid.id, totalM, contractYears, contractWageK, false);
+                    setContractFeedback({ ok: res.accepted, text: res.message });
+                    setBidBoardBlocked(Boolean(res.boardBlocked));
+                    if (res.demandedWageK) setContractWageK(res.demandedWageK);
+                    if (res.accepted) {
+                      setTimeout(() => {
+                        setReviewBid(null);
+                        setContractFeedback(null);
+                        setBidBoardBlocked(false);
+                        setBidAppealTried(false);
+                      }, 900);
+                    }
+                  }}
+                  className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-xs cursor-pointer"
+                >
+                  {isPt ? 'Propor Contrato e Fechar' : 'Offer Contract & Sign'}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Free Agent Contract Negotiation Modal */}
       {faTarget && (() => {
@@ -1484,6 +2124,23 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                     className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-sm font-mono focus:outline-none focus:border-emerald-500"
                   />
                 </div>
+
+                <WageBudgetGate
+                  state={state}
+                  language={language}
+                  offeredWageK={faWageK}
+                  boardBlocked={faBoardBlocked}
+                  appealAttempted={faAppealTried}
+                  onAppeal={(pitch) => {
+                    setFaAppealTried(true);
+                    const appeal = onAppealBoardWage(faTarget.name, faWageK, pitch);
+                    if (appeal.approved) {
+                      handleSubmitFa(true);
+                    } else {
+                      setFaFeedback({ ok: false, text: appeal.message });
+                    }
+                  }}
+                />
               </div>
 
               {faFeedback && (
@@ -1500,14 +2157,18 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
 
               <div className="flex justify-end gap-2 pt-1">
                 <button
-                  onClick={() => setFaTarget(null)}
+                  onClick={() => {
+                    setFaTarget(null);
+                    setFaBoardBlocked(false);
+                    setFaAppealTried(false);
+                  }}
                   className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold cursor-pointer"
                 >
                   {isPt ? 'Cancelar' : 'Cancel'}
                 </button>
                 <button
                   disabled={faBonusM > userClub.budgetM}
-                  onClick={handleSubmitFa}
+                  onClick={() => handleSubmitFa(false)}
                   className="px-5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-xs cursor-pointer"
                 >
                   {isPt ? 'Enviar Proposta' : 'Submit Contract Offer'}

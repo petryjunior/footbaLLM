@@ -6,7 +6,8 @@ import {
   GameState,
   Language,
 } from '../types/game';
-import { getClubRank } from './simulation';
+import { computeTransferPrestigeGap, getClubRank } from './simulation';
+import { computeClubFinances } from './finances';
 
 function langBlock(lang?: Language): string {
   if (lang !== 'pt-BR') return '';
@@ -482,8 +483,8 @@ export async function adjudicateDirectives(
   return parsed;
 }
 
-const CHAT_SYSTEM_PROMPT = `You are roleplaying a specific football figure in "Pax Football" (Football Manager meets Pax Historia) across Europe's Top 5 leagues.
-Respond strictly IN CHARACTER as the contact (other club's manager, a player, a football agent, the club's Chief Scout, or the Club Chairman).
+const CHAT_SYSTEM_PROMPT = `You are roleplaying a specific football figure in "Pax Football" (Football Manager meets Pax Historia) across Europe's and South America's top leagues.
+Respond strictly IN CHARACTER as the contact (other club's manager, a player, a football agent, the club's Chief Scout, the Sports Psychologist, the Club Chairman, or a Commercial Sponsor Representative).
 
 RULES:
 1. Stay strictly authentic to the contact's PERSONALITY ARCHETYPE, traits, club rivalry, leverage, current relationship score (-100 hostile to +100 ally), and the level of formality already established in CONVERSATION HISTORY (warm & first-name casual if Friendly/Ally with prior chats; formal if Neutral first-time contact; sharp/guarded if Cold/Hostile). Different personalities MUST react very differently to the same approach (e.g., a Fiery Mind-Gamer claps back aggressively, a Star Ego craves praise and hates criticism, a Loyal Professional respects honesty, a Shark Negotiator drives a ruthless bargain).
@@ -493,7 +494,7 @@ RULES:
    - Single-chat morale shifts should usually be 0 to +4 (or negative if you say something insensitive, micromanage, or over-talk).
    - If the manager has already messaged this person 2+ times this week (see MESSAGES THIS WEEK), get noticeably impatient, skeptical, or annoyed at micromanagement ("Boss, we've already talked about this—let's do our talking on the pitch!").
    - Rival manager mind games -> can rattle them (small -1 or -2 matchModifier) OR backfire and fire them up.
-   - Negotiating with an agent or rival manager -> push back on lowball offers, counter-offer realistically, or CLOSE THE DEAL. CRITICAL: Whenever you confirm in your reply that a transfer/signing is agreed or completed, you MUST include the exact transfer object inside "effects.transfers" (with "feeM" in MILLIONS, e.g. 15 for £15M — NEVER 15000000) so the player immediately joins the user's squad! Never say "deal done" / "negócio fechado" in text without populating "effects.transfers".
+   - Negotiating with an agent or rival manager -> push back on lowball offers, counter-offer realistically, and ALWAYS discuss BOTH the transfer fee/installments AND personal terms (weekly wage & contract length) when representing a player. CRITICAL: When the user is trying to BUY a player, NEVER populate "effects.transfers" with type "sign" — leave "effects.transfers" as []! Even when both sides agree on fee and wages, simply confirm the final agreement clearly in your reply so the manager can review and sign the contract in the UI. (Only populate "effects.transfers" with type "sell" when you are a rival club's manager unconditionally finalizing the purchase of one of the user's transfer-listed players.)
    - Talking to Chief Scout -> recommend real players from the scouting database or provide an opposition tactical dossier.
    - Talking to Board -> realistically grant/deny extra funds or adjust boardConfidenceDelta.
 4. Return ONLY valid JSON matching this schema (no markdown fences):
@@ -590,6 +591,32 @@ function buildChatUserPrompt(
     const p = club?.players.find((pl) => pl.name.toLowerCase().includes(targetName.toLowerCase()));
     if (p) {
       contactContext += `\nPLAYER PROFILE: ${p.name} | ${p.position} | Age ${p.age} | OVR ${p.rating} | Value £${p.valueM}M | Wage £${p.wageK}k/w | Morale ${p.morale} | Form ${p.form.toFixed(1)} | ${p.isStarter ? 'Starter' : 'Sub'} | Goals ${p.goals}, Assists ${p.assists}`;
+      if (club && club.id !== userClub.id) {
+        const sellerLg = state.leagues[club.leagueId];
+        const prestige = computeTransferPrestigeGap(
+          userClub,
+          club,
+          userLeague,
+          sellerLg,
+          p.rating
+        );
+        const wageBump =
+          prestige.difficulty === 'very_hard'
+            ? 1.35
+            : prestige.difficulty === 'hard'
+              ? 1.2
+              : prestige.difficulty === 'even'
+                ? 1.1
+                : 1.05;
+        const expectedWageK = Math.max(5, Math.round(p.wageK * wageBump));
+        contactContext += `\nPERSONAL TERMS & WAGES: ${p.name} currently earns £${p.wageK}k/w. Expected weekly wage at ${userClub.name}: ~£${expectedWageK}k/w (3-year contract). As ${p.name}'s agent/camp, you MUST actively negotiate personal terms (weekly wage & contract length) in addition to the transfer fee/installments — do not ignore wages!`;
+        if (prestige.difficulty === 'very_hard' || prestige.difficulty === 'hard') {
+          const expectedFee = Number((p.valueM * prestige.prestigeMult).toFixed(1));
+          contactContext += `\nTRANSFER PRESTIGE GAP (${prestige.difficulty.toUpperCase()}): Buyer ${userClub.name} (${userLeague.name}, Tier ${userLeague.tier}, Rep ${userClub.reputation}) vs Current Club ${club.name} (${sellerLg?.name ?? ''}, Tier ${sellerLg?.tier ?? 1}, Rep ${club.reputation}). Moving here is a MAJOR STEP DOWN for ${p.name}! Be VERY reluctant to accept standard market value — demand a much more enticing offer (~£${expectedFee}M+ fee and ~£${expectedWageK}k/w wages) before agreeing! Structured yearly installments (1-3 years) are allowed if realistic for the buyer's finances.`;
+        } else if (prestige.difficulty === 'step_up') {
+          contactContext += `\nTRANSFER PRESTIGE APPEAL (STEP UP): Joining ${userClub.name} (${userLeague.name}) is an exciting step up from ${club.name} — the player is genuinely eager if the fee and wages (~£${expectedWageK}k/w) are reasonable.`;
+        }
+      }
       const existingBids = (state.transferBids ?? []).filter(
         (b) => b.playerId === p.id || b.playerName.toLowerCase() === p.name.toLowerCase()
       );
@@ -611,6 +638,19 @@ function buildChatUserPrompt(
     }
   }
 
+  if (thread.category === 'sponsor') {
+    const fin = computeClubFinances(userClub, state.clubStaff ?? [], userLeague, state);
+    const slotMatch = thread.id.match(/^sp_(shirt|kit|sleeve)_/);
+    const slot = (slotMatch?.[1] as 'shirt' | 'kit' | 'sleeve') ?? 'shirt';
+    const deal = fin.sponsorships.find((s) => s.slot === slot);
+    const alreadyDone = userClub.sponsorBoosts?.[slot]?.negotiatedSeason === state.season;
+    contactContext += `\nSPONSORSHIP NEGOTIATION CONTEXT:
+- Brand: ${deal?.brand ?? thread.contactName} | Slot: ${slot} | Current Payout: £${deal?.weeklyK ?? 30}k/w (£${deal?.annualM ?? 1.5}M/yr) | Years Left: ${deal?.yearsRemaining ?? 2}
+- Club Leverage: Fan Support ${userClub.fanSupport}/100, League Rank #${userRank}, Recent Form: ${userClub.recentForm.join('') || 'None'}, Stadium Fill: ${fin.attendancePct}%
+- Already Renegotiated This Season: ${alreadyDone ? 'YES (politely hold firm until next season)' : 'NO'}
+- NEGOTIATION RULE: Negotiate like a real corporate Commercial Director! Push back if the manager asks for an unrealistic raise or if fan support/form is weak. When you and the manager reach an explicit agreement on an upgrade, include "sponsorAgreement": { "slot": "${slot}", "increasePct": <10-35>, "extraYears": <1-2> } inside "effects" so the contract is officially signed and updated immediately!`;
+  }
+
   if (thread.category === 'scout') {
     const msgLower = userMessage.toLowerCase();
     const countryMatchers: Array<[RegExp, string]> = [
@@ -628,13 +668,47 @@ function buildChatUserPrompt(
       .filter(([re]) => re.test(msgLower))
       .map(([, country]) => country);
 
-    const budgetCeiling = Math.max(userClub.budgetM, 2);
+    // Parse requested positions (GK, DEF, MID, FWD)
+    const requestedPositions = new Set<string>();
+    if (/\b(gk|goalkeeper|keeper|goleiro)\b/i.test(msgLower)) requestedPositions.add('GK');
+    if (/\b(def|defender|defenders|cb|rb|lb|full-?back|centre-?back|center-?back|zagueir|lateral|defens)/i.test(msgLower)) {
+      requestedPositions.add('DEF');
+    }
+    if (/\b(mid|midfielder|midfielders|cm|cdm|cam|meia|meio-?camp|volante)/i.test(msgLower)) {
+      requestedPositions.add('MID');
+    }
+    if (/\b(fwd|forward|forwards|striker|strikers|winger|wingers|st|lw|rw|atacante|ponta|centroavante)/i.test(msgLower)) {
+      requestedPositions.add('FWD');
+    }
+
+    // Parse requested age bracket
+    const wantsYoung = /\b(young|youth|wonderkid|u21|u23|prospect|teen|jovem|jovens|promessa|novo)\b/i.test(msgLower);
+    const wantsVeteran = /\b(veteran|experienced|older|experiente|veterano)\b/i.test(msgLower);
+
+    // Parse requested OVR range (e.g. "67-73", "70 to 78", "75+")
+    const rangeMatch = msgLower.match(/\b([5-9]\d)\s*(?:-|–|to|a)\s*([5-9]\d)\b/);
+    const minOvrMatch = !rangeMatch ? msgLower.match(/\b([5-9]\d)\s*\+/) : null;
+    const minOvr = rangeMatch
+      ? Math.min(Number(rangeMatch[1]), Number(rangeMatch[2]))
+      : minOvrMatch
+        ? Number(minOvrMatch[1])
+        : null;
+    const maxOvr = rangeMatch ? Math.max(Number(rangeMatch[1]), Number(rangeMatch[2])) : null;
+
+    const budgetCeiling = Math.max(userClub.budgetM * 1.6, 5);
     const allCandidates = Object.values(state.clubs)
       .filter((c) => c.id !== userClub.id)
       .flatMap((c) => {
         const lg = state.leagues[c.leagueId];
         return c.players
-          .filter((p) => p.valueM <= budgetCeiling + 2)
+          .filter((p) => {
+            if (requestedPositions.size > 0 && !requestedPositions.has(p.position)) return false;
+            if (minOvr !== null && p.rating < minOvr - 1) return false;
+            if (maxOvr !== null && p.rating > maxOvr + 1) return false;
+            if (wantsYoung && p.age > 24) return false;
+            if (wantsVeteran && p.age < 29) return false;
+            return p.valueM <= budgetCeiling + 4;
+          })
           .map((p) => ({
             player: p,
             club: c,
@@ -642,33 +716,77 @@ function buildChatUserPrompt(
             isReal: !p.id.includes('_fill_'),
             matchesRegion:
               requestedCountries.length > 0 && requestedCountries.includes(lg?.country ?? ''),
+            exactOvr:
+              (minOvr === null || p.rating >= minOvr) && (maxOvr === null || p.rating <= maxOvr),
+            exactAge: (!wantsYoung || p.age <= 22) && (!wantsVeteran || p.age >= 31),
           }));
       });
 
-    // Prioritize: matching region > within exact budget > real players > high OVR
-    allCandidates.sort((a, b) => {
+    // If strict filters returned too few players, widen value cap slightly
+    const poolToUse =
+      allCandidates.length >= 6
+        ? allCandidates
+        : Object.values(state.clubs)
+            .filter((c) => c.id !== userClub.id)
+            .flatMap((c) => {
+              const lg = state.leagues[c.leagueId];
+              return c.players
+                .filter((p) => (requestedPositions.size === 0 || requestedPositions.has(p.position)) && p.valueM <= budgetCeiling + 15)
+                .map((p) => ({
+                  player: p,
+                  club: c,
+                  league: lg,
+                  isReal: !p.id.includes('_fill_'),
+                  matchesRegion:
+                    requestedCountries.length > 0 && requestedCountries.includes(lg?.country ?? ''),
+                  exactOvr:
+                    (minOvr === null || p.rating >= minOvr) && (maxOvr === null || p.rating <= maxOvr),
+                  exactAge: (!wantsYoung || p.age <= 23) && (!wantsVeteran || p.age >= 30),
+                }));
+            });
+
+    poolToUse.sort((a, b) => {
+      if (a.exactOvr !== b.exactOvr) return a.exactOvr ? -1 : 1;
+      if (a.exactAge !== b.exactAge) return a.exactAge ? -1 : 1;
       if (a.matchesRegion !== b.matchesRegion) return a.matchesRegion ? -1 : 1;
-      const aAfford = a.player.valueM <= userClub.budgetM ? 1 : 0;
-      const bAfford = b.player.valueM <= userClub.budgetM ? 1 : 0;
+      const aAfford = a.player.valueM <= userClub.budgetM + 2 ? 1 : 0;
+      const bAfford = b.player.valueM <= userClub.budgetM + 2 ? 1 : 0;
       if (aAfford !== bAfford) return bAfford - aAfford;
       if (a.isReal !== b.isReal) return a.isReal ? -1 : 1;
       return b.player.rating - a.player.rating || a.player.age - b.player.age;
     });
 
-    // Diversify across clubs (max 2 per club) so the scout doesn't list 10 players from one team
+    // Diversify across clubs AND requested positions so every requested position gets represented
     const clubCounts: Record<string, number> = {};
+    const posCounts: Record<string, number> = {};
+    const maxPerPos = requestedPositions.size >= 2 ? Math.ceil(28 / requestedPositions.size) : 28;
     const picked: string[] = [];
-    for (const item of allCandidates) {
-      if (picked.length >= 30) break;
+    for (const item of poolToUse) {
+      if (picked.length >= 28) break;
       const cnt = clubCounts[item.club.id] ?? 0;
       if (cnt >= 2) continue;
+      const pCnt = posCounts[item.player.position] ?? 0;
+      if (pCnt >= maxPerPos) continue;
       clubCounts[item.club.id] = cnt + 1;
+      posCounts[item.player.position] = pCnt + 1;
       picked.push(
-        `${item.player.name} (${item.club.name}, ${item.league?.country ?? ''}, ${item.player.position}, ${item.player.age}y, OVR ${item.player.rating}, £${item.player.valueM}M)`
+        `${item.player.name} (${item.club.name}, ${item.league?.country ?? ''}, ${item.player.position}, ${item.player.age}y, OVR ${item.player.rating}, £${item.player.valueM}M, £${item.player.wageK}k/w)`
       );
     }
 
-    contactContext += `\nAVAILABLE SCOUTING DATABASE (real affordable targets matching budget £${userClub.budgetM}M across Europe & South America): ${picked.join('; ')}`;
+    // Also include up to 4 matching Free Agents
+    const matchingFas = (state.freeAgents ?? [])
+      .filter((fa) => {
+        if (requestedPositions.size > 0 && !requestedPositions.has(fa.position)) return false;
+        if (minOvr !== null && fa.rating < minOvr - 1) return false;
+        if (maxOvr !== null && fa.rating > maxOvr + 1) return false;
+        if (wantsYoung && fa.age > 24) return false;
+        return true;
+      })
+      .slice(0, 4)
+      .map((fa) => `${fa.name} (FREE AGENT, ${fa.nationality ?? ''}, ${fa.position}, ${fa.age}y, OVR ${fa.rating}, £0M, £${fa.wageK}k/w)`);
+
+    contactContext += `\nAVAILABLE SCOUTING DATABASE (CRITICAL — ONLY recommend players from this exact list using their EXACT full name, club, age, OVR, and value; NEVER invent player names not listed here): ${[...picked, ...matchingFas].join('; ')}`;
   }
 
   const nextFixture = state.fixtures.find(
@@ -733,6 +851,41 @@ function runDemoChat(
 ): AIChatResult {
   const userClub = state.clubs[state.userClubId];
   const lower = userMessage.toLowerCase();
+
+  if (thread.category === 'sponsor') {
+    const slotMatch = thread.id.match(/^sp_(shirt|kit|sleeve)_/);
+    const slot = (slotMatch?.[1] as 'shirt' | 'kit' | 'sleeve') ?? 'shirt';
+    const alreadyDone = userClub.sponsorBoosts?.[slot]?.negotiatedSeason === state.season;
+    const askingDeal = /deal|agree|sign|accept|fechad|aceit|assin|aument|raise|boost|20%|15%|25%|exten/i.test(lower);
+    if (alreadyDone) {
+      return {
+        reply: `We've already upgraded our ${slot} partnership for ${state.season}, ${state.managerName}. Let's revisit the numbers next season once we see how the campaign finishes.`,
+        relationshipDelta: 0,
+        mood: 'Firm',
+        effects: {},
+        tokensUsed: { input: 0, output: 0 },
+      };
+    }
+    if (askingDeal && userClub.fanSupport >= 58) {
+      const pct = userClub.fanSupport >= 78 ? 22 : 15;
+      return {
+        reply: `You drive a hard bargain, ${state.managerName}. Given the strong supporter backing at ${userClub.name} (${userClub.fanSupport}/100), we're ready to sign a +${pct}% payout increase with a 1-year extension right now!`,
+        relationshipDelta: 8,
+        mood: 'Pleased',
+        effects: {
+          sponsorAgreement: { slot, increasePct: pct, extraYears: 1 },
+        },
+        tokensUsed: { input: 0, output: 0 },
+      };
+    }
+    return {
+      reply: `Good to meet you, ${state.managerName}. Our board values our partnership with ${userClub.name}, and we're open to discussing a commercial upgrade if you can show us strong supporter engagement and results. Make us a concrete proposal!`,
+      relationshipDelta: 3,
+      mood: 'Interested',
+      effects: {},
+      tokensUsed: { input: 0, output: 0 },
+    };
+  }
 
   if (thread.category === 'scout') {
     const budget = userClub.budgetM;

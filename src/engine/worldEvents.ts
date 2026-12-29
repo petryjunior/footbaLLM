@@ -16,10 +16,10 @@ import {
   getManagerPersonality,
   getPlayerPersonality,
 } from '../data/personalities';
-import { getClubRank } from './simulation';
+import { evaluateSeasonRetirements, getClubRank } from './simulation';
 import { fairWeeklyWageK, getFreeAgentCompetition } from '../data/freeAgents';
 import { runManagerCarousel } from './managerCarousel';
-import { computeClubFinances } from './finances';
+import { computeClubFinances, tickStadiumProject } from './finances';
 
 const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
@@ -121,13 +121,55 @@ export function runWeeklyWorldPulse(state: GameState, language: Language = 'en')
   const userLeague = state.leagues[state.userLeagueId];
   const outlet = userLeague?.mediaOutlets[0] ?? 'Sky Sports';
 
-  // Weekly club finances: apply net cashflow (TV/matchday revenue minus player & staff wages)
+  // Weekly club finances: apply net cashflow, ticket policy effects, academy development & stadium construction
   if (!state.unemployed && userClub) {
-    const fin = computeClubFinances(userClub, state.clubStaff ?? [], userLeague);
+    const fin = computeClubFinances(userClub, state.clubStaff ?? [], userLeague, state);
     userClub.budgetM = Math.max(0, Number((userClub.budgetM + fin.netWeeklyM).toFixed(2)));
     if (fin.overWageBudget && userClub.budgetM <= 0.5) {
       userClub.boardConfidence = clamp(userClub.boardConfidence - 2, 5, 100);
     }
+    // Ticket pricing policy impact on fan support
+    if (userClub.ticketPolicy === 'low') {
+      userClub.fanSupport = clamp(userClub.fanSupport + 1, 5, 100);
+    } else if (userClub.ticketPolicy === 'high' && userClub.recentForm.slice(-1)[0] === 'L') {
+      userClub.fanSupport = clamp(userClub.fanSupport - 2, 5, 100);
+    }
+    // Youth Coach & Academy Investment actively develop U19 prospects every week
+    const youthCoach = (state.clubStaff ?? []).find((s) => s.role === 'youth_coach');
+    const coachChance = youthCoach
+      ? Math.max(0.08, (youthCoach.rating - 62) * 0.01)
+      : 0.04;
+    const acadBonus = userClub.academyLevel === 'elite' ? 0.14 : userClub.academyLevel === 'minimal' ? -0.04 : 0.03;
+    if (
+      userClub.youthProspects &&
+      userClub.youthProspects.length > 0 &&
+      Math.random() < coachChance + acadBonus
+    ) {
+      const growable = userClub.youthProspects.filter((yp) => yp.rating < yp.potential);
+      if (growable.length > 0) {
+        const picked = growable[Math.floor(Math.random() * growable.length)];
+        picked.rating = clamp(picked.rating + 1, 52, picked.potential);
+      }
+    }
+    if (userClub.academyLevel === 'elite' && Math.random() < 0.22) {
+      const prospect = userClub.players.find((p) => p.age <= 21 && p.rating < 88);
+      if (prospect) {
+        prospect.rating = clamp(prospect.rating + 1, 60, 95);
+        nextNews.unshift({
+          id: `news_acad_${Date.now()}`,
+          week: state.week,
+          outlet,
+          headline: isPt
+            ? `BASE EM ALTA: Investimento na academia impulsiona ${prospect.name} (+1 OVR)`
+            : `ACADEMY PAYOFF: Elite youth investment boosts ${prospect.name} (+1 OVR)`,
+          body: isPt
+            ? `O trabalho de excelência nas categorias de base do ${userClub.name} já rende frutos no elenco principal.`
+            : `Heavy investment in ${userClub.name}'s youth setup is paying off on the training pitch.`,
+          category: 'media',
+        });
+      }
+    }
+    tickStadiumProject(userClub, state.week, userLeague, nextNews, nextInbox, language);
   }
   const userRank = getClubRank(nextClubs, userClub.id);
   const mgrFirst = state.managerName.split(' ')[0] || state.managerName;
@@ -260,6 +302,13 @@ export function runWeeklyWorldPulse(state: GameState, language: Language = 'en')
     }
   }
 
+  // Initialize incoming offers early so unsolicited manager approaches (1C) also register live offers!
+  let nextOffers: TransferOffer[] = (state.incomingOffers ?? []).map((o) =>
+    o.status === 'pending' && (o.season !== state.season || o.expiresWeek < state.week)
+      ? { ...o, status: 'expired' as const }
+      : o
+  );
+
   // 1C. Unsolicited transfer approach from a wealthy club's manager for one of your stars!
   if (outreachCount < 2 && state.week >= 2 && Math.random() < 0.35) {
     const star = [...userClub.players]
@@ -270,6 +319,9 @@ export function runWeeklyWorldPulse(state: GameState, language: Language = 'en')
       .sort((a, b) => b.reputation - a.reputation)[Math.floor(Math.random() * 8)];
     if (star && richBuyer) {
       const bidEst = Number((star.valueM * 1.1).toFixed(1));
+      const ceilingM = Number(
+        Math.min(richBuyer.budgetM, Math.max(bidEst, star.valueM * 1.32)).toFixed(1)
+      );
       const bRel = getRelCtx(`mgr_${richBuyer.id}`, 0);
       const text = isPt
         ? bRel.tier === 'ally' || bRel.tier === 'friendly'
@@ -282,6 +334,31 @@ export function runWeeklyWorldPulse(state: GameState, language: Language = 'en')
         : bRel.tier === 'hostile' || bRel.tier === 'cold'
         ? `${state.managerName}, straight to business: ${richBuyer.name} want ${star.name} and we're prepared to offer £${bidEst}M. Are we talking or not?`
         : `Hi ${state.managerName}. ${richBuyer.name} are monitoring ${star.name} closely and are prepared to put roughly £${bidEst}M on the table. Would you entertain talks?`;
+
+      // Register as a real pending TransferOffer so it appears in Transfers & can be accepted/countered/closed!
+      const hasLive = nextOffers.some(
+        (o) => o.playerId === star.id && o.fromClubId === richBuyer.id && o.status === 'pending'
+      );
+      if (!hasLive) {
+        nextOffers.unshift({
+          id: `offer_uns_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+          season: state.season,
+          week: state.week,
+          expiresWeek: state.week + 2,
+          playerId: star.id,
+          playerName: star.name,
+          position: star.position,
+          rating: star.rating,
+          age: star.age,
+          fromClubId: richBuyer.id,
+          fromClubName: richBuyer.name,
+          offerM: bidEst,
+          ceilingM,
+          status: 'pending',
+          clubMessage: text,
+        });
+      }
+
       pushIncomingChat(nextThreads, nextInbox, {
         threadId: `mgr_${richBuyer.id}`,
         contactName: richBuyer.manager,
@@ -590,12 +667,6 @@ export function runWeeklyWorldPulse(state: GameState, language: Language = 'en')
   // =========================================================================
   // PART 3: TRANSFER MARKET - clubs reach out about players you've listed
   // =========================================================================
-  let nextOffers: TransferOffer[] = (state.incomingOffers ?? []).map((o) =>
-    o.status === 'pending' && (o.season !== state.season || o.expiresWeek < state.week)
-      ? { ...o, status: 'expired' as const }
-      : o
-  );
-
   const listedPlayers = userClub.players.filter((p) => p.listedForSale);
   if (userClub.players.length > 16) {
     for (const lp of listedPlayers) {
@@ -855,19 +926,22 @@ export function runWeeklyWorldPulse(state: GameState, language: Language = 'en')
   // Keep reference to getAgentPersonality used cleanly if needed
   void getAgentPersonality;
 
-  return {
-    ...state,
-    clubs: nextClubs,
-    freeAgents: nextFreeAgents,
-    incomingOffers: nextOffers,
-    transferHistory: nextTransferHistory.slice(0, 400),
-    managerPool: carousel.managerPool,
-    managerChanges: carousel.managerChanges,
-    unemployed: carousel.unemployed,
-    threads: nextThreads,
-    inbox: nextInbox.slice(0, 40),
-    news: nextNews.slice(0, 60),
-    modifiers: nextModifiers,
-    storylines: nextStorylines.slice(0, 8),
-  };
+  return evaluateSeasonRetirements(
+    {
+      ...state,
+      clubs: nextClubs,
+      freeAgents: nextFreeAgents,
+      incomingOffers: nextOffers,
+      transferHistory: nextTransferHistory.slice(0, 400),
+      managerPool: carousel.managerPool,
+      managerChanges: carousel.managerChanges,
+      unemployed: carousel.unemployed,
+      threads: nextThreads,
+      inbox: nextInbox.slice(0, 40),
+      news: nextNews.slice(0, 60),
+      modifiers: nextModifiers,
+      storylines: nextStorylines.slice(0, 8),
+    },
+    language
+  );
 }

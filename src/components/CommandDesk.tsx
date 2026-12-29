@@ -686,13 +686,18 @@ export const CommandDesk: React.FC<CommandDeskProps> = ({
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {promptIdeas.map((idea, idx) => (
-                    <button
-                      key={idx}
-                      onClick={() => setDraft(idea)}
-                      className="text-left text-xs px-2.5 py-1.5 rounded-lg bg-slate-950/80 hover:bg-slate-800 border border-slate-800 text-slate-300 transition cursor-pointer"
-                    >
-                      {idea.slice(0, 56)}…
-                    </button>
+                    <div key={idx} className="relative group">
+                      <button
+                        title={idea}
+                        onClick={() => setDraft(idea)}
+                        className="text-left text-xs px-2.5 py-1.5 rounded-lg bg-slate-950/80 hover:bg-slate-800 border border-slate-800 hover:border-emerald-500/40 text-slate-300 transition cursor-pointer"
+                      >
+                        {idea.slice(0, 56)}…
+                      </button>
+                      <div className="pointer-events-none invisible opacity-0 group-hover:visible group-hover:opacity-100 transition-opacity duration-150 absolute bottom-full left-0 mb-2 z-40 w-80 max-w-[85vw] p-3 rounded-xl bg-slate-900 border border-emerald-500/40 shadow-2xl text-xs text-slate-100 leading-relaxed">
+                        {idea}
+                      </div>
+                    </div>
                   ))}
                 </div>
               </div>
