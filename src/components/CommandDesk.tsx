@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { AISettings, GameState } from '../types/game';
 import { computeClubRatings, getClubRank } from '../engine/simulation';
 import { ClubBadge } from './ClubBadge';
+import { usePersonProfile } from './PersonProfileModal';
+import { formatMatchweekDate } from '../utils/dates';
 import { t } from '../i18n';
 import { effectBadgeClass } from '../utils/effectStyles';
 import {
@@ -64,6 +66,7 @@ export const CommandDesk: React.FC<CommandDeskProps> = ({
   const [queue, setQueue] = useState<string[]>([]);
   const [failedDirectives, setFailedDirectives] = useState<string[] | null>(null);
   const [showSchedule, setShowSchedule] = useState(false);
+  const { openClubProfile, openManagerProfile } = usePersonProfile();
   const lang = aiSettings.language ?? 'en';
   const promptIdeas = lang === 'pt-BR' ? PROMPT_IDEAS_PT : PROMPT_IDEAS;
 
@@ -149,10 +152,28 @@ export const CommandDesk: React.FC<CommandDeskProps> = ({
                 : continentalMatch.match.stage.toUpperCase()}
               ):{' '}
               <span className="text-amber-200 font-semibold">
-                {state.clubs[continentalMatch.match.homeClubId]?.name} (
-                {formatPos(getClubRank(state.clubs, continentalMatch.match.homeClubId))}) vs{' '}
-                {state.clubs[continentalMatch.match.awayClubId]?.name} (
-                {formatPos(getClubRank(state.clubs, continentalMatch.match.awayClubId))})
+                <button
+                  type="button"
+                  onClick={() => {
+                    const c = state.clubs[continentalMatch.match.homeClubId];
+                    if (c) openClubProfile(c);
+                  }}
+                  className="hover:underline cursor-pointer"
+                >
+                  {state.clubs[continentalMatch.match.homeClubId]?.name}
+                </button>{' '}
+                ({formatPos(getClubRank(state.clubs, continentalMatch.match.homeClubId))}) vs{' '}
+                <button
+                  type="button"
+                  onClick={() => {
+                    const c = state.clubs[continentalMatch.match.awayClubId];
+                    if (c) openClubProfile(c);
+                  }}
+                  className="hover:underline cursor-pointer"
+                >
+                  {state.clubs[continentalMatch.match.awayClubId]?.name}
+                </button>{' '}
+                ({formatPos(getClubRank(state.clubs, continentalMatch.match.awayClubId))})
               </span>{' '}
               plays this week!
             </div>
@@ -193,9 +214,13 @@ export const CommandDesk: React.FC<CommandDeskProps> = ({
       {!seasonOver && nextFixture && oppClub && oppRatings ? (
         <div className="rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-slate-950 border border-slate-800 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                 {t(lang, 'matchweek')} {state.week}
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-mono font-semibold bg-slate-800/90 text-slate-200 border border-slate-700 inline-flex items-center gap-1">
+                <Calendar className="w-3 h-3 text-emerald-400" />
+                {formatMatchweekDate(state.season, state.week, lang, state.maxWeeks)}
               </span>
               <span
                 className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
@@ -237,7 +262,13 @@ export const CommandDesk: React.FC<CommandDeskProps> = ({
                   <ClubBadge club={userClub} size="md" />
                   <div className="min-w-0">
                     <div className="font-bold text-sm truncate flex items-center gap-1.5">
-                      <span className="truncate">{userClub.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => openClubProfile(userClub)}
+                        className="truncate hover:text-emerald-300 hover:underline cursor-pointer"
+                      >
+                        {userClub.name}
+                      </button>
                       <span className="shrink-0 text-[11px] font-mono font-bold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                         {formatPos(userRank)}
                       </span>
@@ -323,7 +354,13 @@ export const CommandDesk: React.FC<CommandDeskProps> = ({
                   <ClubBadge club={oppClub} size="md" />
                   <div className="min-w-0">
                     <div className="font-bold text-sm truncate flex items-center gap-1.5">
-                      <span className="truncate">{oppClub.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => openClubProfile(oppClub)}
+                        className="truncate hover:text-sky-300 hover:underline cursor-pointer"
+                      >
+                        {oppClub.name}
+                      </button>
                       {oppRank !== null && (
                         <span className="shrink-0 text-[11px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
                           {formatPos(oppRank)}
@@ -331,7 +368,14 @@ export const CommandDesk: React.FC<CommandDeskProps> = ({
                       )}
                     </div>
                     <div className="text-xs text-slate-400">
-                      {oppClub.points} pts ({oppClub.won}W-{oppClub.drawn}D-{oppClub.lost}L) • {oppClub.manager}
+                      {oppClub.points} pts ({oppClub.won}W-{oppClub.drawn}D-{oppClub.lost}L) •{' '}
+                      <button
+                        type="button"
+                        onClick={() => openManagerProfile(oppClub.manager, oppClub)}
+                        className="hover:text-emerald-300 hover:underline cursor-pointer"
+                      >
+                        {oppClub.manager}
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -487,6 +531,9 @@ export const CommandDesk: React.FC<CommandDeskProps> = ({
                             <span className="font-mono text-[10px] text-slate-400 shrink-0">
                               {lang === 'pt-BR' ? `R${item.week}` : `W${item.week}`}
                             </span>
+                            <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                              {formatMatchweekDate(state.season, item.week, lang, state.maxWeeks)}
+                            </span>
                             <span
                               className={`text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 ${
                                 item.isCont
@@ -497,7 +544,13 @@ export const CommandDesk: React.FC<CommandDeskProps> = ({
                               {item.comp}
                             </span>
                             <ClubBadge club={opp} size="xs" />
-                            <span className="truncate font-medium text-slate-200">{opp.name}</span>
+                            <button
+                              type="button"
+                              onClick={() => openClubProfile(opp)}
+                              className="truncate font-medium text-slate-200 hover:text-sky-300 hover:underline cursor-pointer text-left"
+                            >
+                              {opp.name}
+                            </button>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span className="text-[10px] font-mono text-slate-400">

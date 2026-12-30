@@ -49,6 +49,8 @@ interface MatchdayViewProps {
   onContinue: () => void;
   onUpdateTactics: (tactics: Tactics) => void;
   onStepLiveMinute: () => void;
+  onStartSecondHalf: () => void;
+  onFinalizeLiveMatch: () => void;
   onSkipLiveToFT: () => void;
   onLiveSub: (outPlayerId: string, inPlayerId: string) => void;
   onMakeSub: (fixtureId: string, outPlayerId: string, inPlayerId: string, minute: number) => void;
@@ -64,6 +66,8 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
   onContinue,
   onUpdateTactics,
   onStepLiveMinute,
+  onStartSecondHalf,
+  onFinalizeLiveMatch,
   onSkipLiveToFT,
   onLiveSub,
   onMakeSub,
@@ -86,10 +90,11 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
     clubId: string;
     playerName: string;
     assistName?: string;
-    minute: number;
+    minuteLabel: string;
     homeGoals: number;
     awayGoals: number;
   } | null>(null);
+  const [whistleBanner, setWhistleBanner] = useState<'ht' | 'ft' | null>(null);
   const [celebratedGoalCount, setCelebratedGoalCount] = useState<number>(0);
   const [pendingGoalAnim, setPendingGoalAnim] = useState<MatchEvent | null>(null);
   const [pressDraft, setPressDraft] = useState<string>('');
@@ -97,6 +102,8 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
 
   const isLiveMode = !!liveSession;
   const minute = isLiveMode ? liveSession.minute : replayMinute;
+  const activeHalf: 1 | 2 = isLiveMode ? (liveSession.half ?? (minute > 45 ? 2 : 1)) : minute > 45 ? 2 : 1;
+  const addedMinute = isLiveMode ? (liveSession.addedMinute ?? 0) : 0;
   const subsUsed = isLiveMode ? liveSession.subsUsed : subsUsedLocal;
   const subbedOutIds = isLiveMode ? liveSession.homeSubbedOutIds : subbedOutIdsLocal;
   const subbedInIds = isLiveMode ? liveSession.homeSubbedInIds : subbedInIdsLocal;
@@ -111,6 +118,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
       setRedCardBanner(null);
       setPausedRedCount(0);
       setGoalBanner(null);
+      setWhistleBanner(null);
       setPendingGoalAnim(null);
       setCelebratedGoalCount(0);
       setPressDraft('');
@@ -131,19 +139,55 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
     setShowTacticsScreen(false);
     setSubNotice(null);
     setGoalBanner(null);
+    setWhistleBanner(null);
     setPendingGoalAnim(null);
     setCelebratedGoalCount(alreadyWatched ? 999 : 0);
     setPressDraft('');
     setPressModalDismissed(false);
   }, [state.lastMatchFixtureId, liveSession === null]);
 
-  // Pause automatically at Halftime (45') in Live Real-Time mode
-  useEffect(() => {
-    if (isLiveMode && liveSession.minute === 45 && !halftimePaused) {
-      setIsPlaying(false);
-      setHalftimePaused(true);
+  const resumeMatch = () => {
+    if (isLiveMode && liveSession.whistle === 'ht') {
+      setWhistleBanner(null);
+      onStartSecondHalf();
     }
-  }, [isLiveMode, liveSession?.minute, halftimePaused]);
+    setIsPlaying(true);
+  };
+
+  // Half-Time Whistle: pause & show whistle banner (timer lives in its own effect so halftimePaused never cancels it!)
+  useEffect(() => {
+    if (!isLiveMode || liveSession.whistle !== 'ht' || halftimePaused || pendingGoalAnim || goalBanner) {
+      return;
+    }
+    setIsPlaying(false);
+    setHalftimePaused(true);
+    setWhistleBanner('ht');
+  }, [isLiveMode, liveSession?.whistle, halftimePaused, pendingGoalAnim, goalBanner]);
+
+  // Full-Time Whistle: pause & show whistle banner before finalizing
+  useEffect(() => {
+    if (!isLiveMode || liveSession.whistle !== 'ft' || pendingGoalAnim || goalBanner) {
+      return;
+    }
+    setIsPlaying(false);
+    setWhistleBanner('ft');
+  }, [isLiveMode, liveSession?.whistle, pendingGoalAnim, goalBanner]);
+
+  // Auto-dismiss whistle banners cleanly after ~2.2-2.4s without being cancelled by state updates
+  useEffect(() => {
+    if (!whistleBanner) return;
+    if (whistleBanner === 'ht') {
+      const tId = window.setTimeout(() => {
+        setWhistleBanner((cur) => (cur === 'ht' ? null : cur));
+      }, 2200);
+      return () => window.clearTimeout(tId);
+    }
+    const tId = window.setTimeout(() => {
+      setWhistleBanner(null);
+      onFinalizeLiveMatch();
+    }, 2400);
+    return () => window.clearTimeout(tId);
+  }, [whistleBanner]);
 
   // Pause automatically whenever a player is sent off so the manager can adjust tactics/subs!
   useEffect(() => {
@@ -177,22 +221,29 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
     const homeId = isLiveMode ? liveSession.homeClubId : lastFixture?.homeClubId;
     const awayId = isLiveMode ? liveSession.awayClubId : lastFixture?.awayClubId;
     const evts = isLiveMode ? liveSession.events : lastFixture?.events ?? [];
-    const scoredSoFar = evts.filter((e) => e.type === 'goal' && e.minute <= goalEv.minute);
+    const goalIdx = evts.indexOf(goalEv);
+    const scoredSoFar =
+      goalIdx >= 0
+        ? evts.slice(0, goalIdx + 1).filter((e) => e.type === 'goal')
+        : evts.filter((e) => e.type === 'goal' && e.minute <= goalEv.minute);
     const hGoals = scoredSoFar.filter((e) => e.clubId === homeId).length;
     const aGoals = scoredSoFar.filter((e) => e.clubId === awayId).length;
+    const minuteLabel = goalEv.addedMinute ? `${goalEv.minute}+${goalEv.addedMinute}` : `${goalEv.minute}`;
     setPendingGoalAnim(null);
     setGoalBanner({
       clubId: goalEv.clubId,
       playerName: goalEv.playerName ?? 'Goal!',
       assistName: goalEv.assistName,
-      minute: goalEv.minute,
+      minuteLabel,
       homeGoals: hGoals,
       awayGoals: aGoals,
     });
   };
 
+  const isMatchEnded = isLiveMode ? liveSession.whistle === 'ft' : minute >= 90;
+
   useEffect(() => {
-    if (minute <= 0 || minute >= 90) return;
+    if (minute <= 0 || isMatchEnded) return;
     if (visibleGoalEvents.length > celebratedGoalCount) {
       const latest = visibleGoalEvents[visibleGoalEvents.length - 1];
       setCelebratedGoalCount(visibleGoalEvents.length);
@@ -203,7 +254,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
         triggerGoalOverlay(latest);
       }
     }
-  }, [visibleGoalEvents, celebratedGoalCount, minute, isPlaying]);
+  }, [visibleGoalEvents, celebratedGoalCount, minute, isMatchEnded, isPlaying]);
 
   // Safety fallback so pendingGoalAnim can never stall if canvas is hidden or throttled
   useEffect(() => {
@@ -224,17 +275,18 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
 
   // Real-time minute ticker (Live mode) OR Replay ticker (post-match replay)
   useEffect(() => {
-    if (!isPlaying || minute >= 90 || goalBanner || pendingGoalAnim) return;
+    if (!isPlaying || goalBanner || pendingGoalAnim || whistleBanner) return;
     const intervalMs = speed === 1 ? 1150 : speed === 2 ? 550 : 200;
 
     if (isLiveMode) {
+      if (liveSession.whistle === 'ht' || liveSession.whistle === 'ft') return;
       const timer = window.setTimeout(() => {
         onStepLiveMinute();
       }, intervalMs);
       return () => window.clearTimeout(timer);
     }
 
-    if (!lastFixture) return;
+    if (!lastFixture || minute >= 90) return;
     const timer = window.setInterval(() => {
       setReplayMinute((prev) => {
         const next = Math.min(90, prev + 1);
@@ -252,7 +304,19 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
     }, intervalMs);
 
     return () => window.clearInterval(timer);
-  }, [isLiveMode, lastFixture, isPlaying, speed, minute, halftimePaused, goalBanner, pendingGoalAnim, onStepLiveMinute]);
+  }, [
+    isLiveMode,
+    liveSession?.whistle,
+    lastFixture,
+    isPlaying,
+    speed,
+    minute,
+    halftimePaused,
+    goalBanner,
+    pendingGoalAnim,
+    whistleBanner,
+    onStepLiveMinute,
+  ]);
 
   const events = useMemo(
     () => (isLiveMode ? liveSession.events : lastFixture?.events ?? []),
@@ -317,14 +381,23 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
           f.played
       );
 
+  // Synchronously detect a brand-new goal on the very first render frame (before useEffect runs)
+  // so the scoreboard & timeline NEVER flash the incremented score before the ball hits the net!
+  const uncelebratedGoal =
+    minute > 0 && !isMatchEnded && isPlaying && visibleGoalEvents.length > celebratedGoalCount
+      ? visibleGoalEvents[visibleGoalEvents.length - 1]
+      : null;
+  const effectivePendingGoal = pendingGoalAnim ?? uncelebratedGoal;
+
   // Reveal score & events strictly up to the current match minute (holding back a pending goal until the ball hits the net!)
   const visibleEvents = (isLiveMode ? events : events.filter((e) => e.minute <= minute)).filter(
     (e) =>
       !(
-        pendingGoalAnim &&
+        effectivePendingGoal &&
         e.type === 'goal' &&
-        e.minute === pendingGoalAnim.minute &&
-        e.clubId === pendingGoalAnim.clubId
+        e.minute === effectivePendingGoal.minute &&
+        (e.addedMinute ?? 0) === (effectivePendingGoal.addedMinute ?? 0) &&
+        e.clubId === effectivePendingGoal.clubId
       )
   );
   const rawLiveHomeGoals = isLiveMode
@@ -338,25 +411,36 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
     ? lastFixture!.awayGoals ?? 0
     : visibleEvents.filter((e) => e.type === 'goal' && e.clubId === away.id).length;
   const liveHomeGoals =
-    isLiveMode && pendingGoalAnim && pendingGoalAnim.clubId === home.id
+    isLiveMode && effectivePendingGoal && effectivePendingGoal.clubId === home.id
       ? Math.max(0, rawLiveHomeGoals - 1)
       : rawLiveHomeGoals;
   const liveAwayGoals =
-    isLiveMode && pendingGoalAnim && pendingGoalAnim.clubId === away.id
+    isLiveMode && effectivePendingGoal && effectivePendingGoal.clubId === away.id
       ? Math.max(0, rawLiveAwayGoals - 1)
       : rawLiveAwayGoals;
 
   const isFullTime = !isLiveMode && minute >= 90;
-  const isHalfTime = minute === 45 && !isPlaying;
+  const isHalfTime = isLiveMode
+    ? liveSession.whistle === 'ht' && !isPlaying
+    : minute === 45 && !isPlaying;
+  const clockLabel = addedMinute > 0 ? `${minute}+${addedMinute}'` : `${minute}'`;
+  const announcedAddedTime =
+    isLiveMode && activeHalf === 1 && minute === 45 && (liveSession.htAddedTime ?? 0) > 0
+      ? liveSession.htAddedTime
+      : isLiveMode && activeHalf === 2 && minute === 90 && (liveSession.ftAddedTime ?? 0) > 0
+      ? liveSession.ftAddedTime
+      : 0;
 
   const userIsHome = activeHomeId === state.userClubId;
   const userGoals = userIsHome ? liveHomeGoals : liveAwayGoals;
   const oppGoals = userIsHome ? liveAwayGoals : liveHomeGoals;
 
   const outcomeLabel = !isFullTime
-    ? isHalfTime
+    ? liveSession?.whistle === 'ft'
+      ? 'FULL TIME'
+      : isHalfTime
       ? 'HALF TIME'
-      : `LIVE ${minute}'`
+      : `LIVE ${clockLabel}`
     : userGoals > oppGoals
     ? 'VICTORY'
     : userGoals < oppGoals
@@ -521,12 +605,18 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
             <button
               onClick={() => {
                 setShowTacticsScreen(false);
-                setIsPlaying(true);
+                resumeMatch();
               }}
               className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
-              {isPt ? 'Confirmar e Retomar Jogo' : 'Apply & Resume Match'}
+              {isHalfTime
+                ? isPt
+                  ? 'Confirmar e Iniciar 2º Tempo'
+                  : 'Apply & Start 2nd Half'
+                : isPt
+                ? 'Confirmar e Retomar Jogo'
+                : 'Apply & Resume Match'}
             </button>
           </div>
         </div>
@@ -652,17 +742,30 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
                   {isPt ? `Táticas e Subs (${subsUsed}/5)` : `Tactics & Subs (${subsUsed}/5)`}
                 </button>
                 <button
-                  onClick={() => setIsPlaying((p) => !p)}
-                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                  disabled={!!whistleBanner}
+                  onClick={() => {
+                    if (isPlaying) {
+                      setIsPlaying(false);
+                    } else {
+                      resumeMatch();
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-45 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
                 >
                   {isPlaying ? (
                     <>
-                      <Pause className="w-3.5 h-3.5" /> Pause
+                      <Pause className="w-3.5 h-3.5" /> {isPt ? 'Pausar' : 'Pause'}
                     </>
                   ) : (
                     <>
                       <Play className="w-3.5 h-3.5 fill-current" />{' '}
-                      {isHalfTime ? 'Start 2nd Half' : 'Resume'}
+                      {isHalfTime
+                        ? isPt
+                          ? 'Iniciar 2º Tempo'
+                          : 'Start 2nd Half'
+                        : isPt
+                        ? 'Retomar'
+                        : 'Resume'}
                     </>
                   )}
                 </button>
@@ -747,8 +850,26 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
                   style={{ width: `${(minute / 90) * 100}%` }}
                 />
               </div>
-              <div className="text-[11px] font-mono text-slate-400 mt-1">
-                {isFullTime ? 'FULL TIME' : isHalfTime ? 'HALF TIME (45\')' : `${minute}'`}
+              <div className="text-[11px] font-mono text-slate-400 mt-1 flex items-center justify-center gap-1.5">
+                <span>
+                  {isFullTime || liveSession?.whistle === 'ft'
+                    ? isPt
+                      ? 'FIM DE JOGO'
+                      : 'FULL TIME'
+                    : isHalfTime
+                    ? isPt
+                      ? `INTERVALO (${clockLabel})`
+                      : `HALF TIME (${clockLabel})`
+                    : clockLabel}
+                </span>
+                {announcedAddedTime > 0 && liveSession?.whistle !== 'ft' && liveSession?.whistle !== 'ht' && (
+                  <span
+                    className="px-1.5 py-0.2 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px]"
+                    title={isPt ? 'Acréscimos' : 'Added stoppage time'}
+                  >
+                    +{announcedAddedTime}
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -889,7 +1010,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
             <button
               onClick={() => {
                 setRedCardBanner(null);
-                setIsPlaying(true);
+                resumeMatch();
               }}
               className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs cursor-pointer"
             >
@@ -907,15 +1028,102 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
               homeClub={home}
               awayClub={away}
               minute={minute}
-              isPlaying={isPlaying && !goalBanner}
+              half={activeHalf}
+              isMatchEnded={isMatchEnded}
+              isPlaying={
+                isPlaying &&
+                !goalBanner &&
+                !whistleBanner &&
+                liveSession?.whistle !== 'ht' &&
+                liveSession?.whistle !== 'ft'
+              }
               speed={speed}
               events={events}
               homePossessionPct={homePossession}
               homeRedCount={isLiveMode ? liveSession.homeSentOffIds.length : 0}
               awayRedCount={isLiveMode ? liveSession.awaySentOffIds.length : 0}
-              pendingGoal={pendingGoalAnim}
+              pendingGoal={effectivePendingGoal}
               onGoalBallInNet={triggerGoalOverlay}
             />
+
+            {/* Clear Half-Time Ready Overlay (after 2.2s whistle settles) */}
+            {isHalfTime && !whistleBanner && !goalBanner && (
+              <div className="absolute inset-0 z-20 rounded-2xl bg-slate-950/65 backdrop-blur-[2px] flex items-center justify-center p-4">
+                <div className="w-full max-w-sm rounded-2xl border border-emerald-500/40 bg-slate-900/95 p-5 text-center shadow-2xl space-y-3">
+                  <div className="text-xs font-mono uppercase tracking-widest text-emerald-400 font-bold">
+                    {isPt ? `INTERVALO • ${clockLabel}` : `HALF TIME • ${clockLabel}`}
+                  </div>
+                  <div className="inline-flex items-center gap-3 px-4 py-1.5 rounded-xl bg-slate-950 border border-slate-800 font-mono font-black text-lg text-white">
+                    <span className="text-xs font-sans font-bold text-slate-300">{home.shortName}</span>
+                    <span>
+                      {liveHomeGoals} - {liveAwayGoals}
+                    </span>
+                    <span className="text-xs font-sans font-bold text-slate-300">{away.shortName}</span>
+                  </div>
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowTacticsScreen(true)}
+                      className="px-3.5 py-2 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-400/40 text-indigo-200 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Sliders className="w-3.5 h-3.5" />
+                      {isPt ? 'Táticas e Subs' : 'Tactics & Subs'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={resumeMatch}
+                      className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      {isPt ? 'Iniciar 2º Tempo' : 'Start 2nd Half'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Half-Time / Full-Time Whistle Overlay (2+ second breather before transition) */}
+            {whistleBanner && (
+              <div
+                onClick={() => {
+                  const kind = whistleBanner;
+                  setWhistleBanner(null);
+                  if (kind === 'ft') onFinalizeLiveMatch();
+                }}
+                className="absolute inset-0 z-20 rounded-2xl bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 cursor-pointer animate-fade-in"
+              >
+                <div className="w-full max-w-sm rounded-2xl border-2 border-slate-600/80 bg-gradient-to-b from-slate-900/95 to-slate-950/95 p-6 text-center shadow-2xl space-y-3">
+                  <div className="text-xs font-mono uppercase tracking-widest text-emerald-400 font-bold">
+                    {clockLabel}
+                  </div>
+                  <div className="text-2xl sm:text-3xl font-black tracking-wider uppercase text-white">
+                    {whistleBanner === 'ht'
+                      ? isPt
+                        ? 'FIM DO 1º TEMPO'
+                        : 'HALF-TIME WHISTLE'
+                      : isPt
+                      ? 'FIM DE JOGO'
+                      : 'FULL-TIME WHISTLE'}
+                  </div>
+                  <div className="inline-flex items-center gap-3 px-4 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 font-mono font-black text-lg text-white">
+                    <span className="text-xs font-sans font-bold text-slate-300">{home.shortName}</span>
+                    <span>
+                      {liveHomeGoals} - {liveAwayGoals}
+                    </span>
+                    <span className="text-xs font-sans font-bold text-slate-300">{away.shortName}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-400 pt-0.5">
+                    {whistleBanner === 'ht'
+                      ? isPt
+                        ? 'Jogadores descendo para o vestiário…'
+                        : 'Players heading down the tunnel…'
+                      : isPt
+                      ? 'Preparando relatório pós-jogo…'
+                      : 'Preparing post-match report…'}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Goal Celebration Overlay (pauses match smoothly before kickoff resumes) */}
             {goalBanner && (() => {
@@ -947,7 +1155,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
                     <div className="space-y-1">
                       <div className="text-lg font-extrabold text-white">
                         ⚽ {goalBanner.playerName}{' '}
-                        <span className="font-mono text-sm text-slate-300">({goalBanner.minute}&apos;)</span>
+                        <span className="font-mono text-sm text-slate-300">({goalBanner.minuteLabel}&apos;)</span>
                       </div>
                       {goalBanner.assistName && (
                         <div className="text-xs text-slate-300">
@@ -1031,8 +1239,8 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
                       : 'bg-slate-950/70 border-slate-800 text-slate-300'
                   }`}
                 >
-                  <span className="font-mono font-bold text-slate-400 w-7 shrink-0">
-                    {ev.minute}&apos;
+                  <span className="font-mono font-bold text-slate-400 w-10 shrink-0">
+                    {ev.addedMinute ? `${ev.minute}+${ev.addedMinute}'` : `${ev.minute}'`}
                   </span>
                   <div className="flex-1 leading-relaxed">
                     {ev.type === 'goal' && (

@@ -45,6 +45,17 @@ export interface LeagueInfo {
   mediaOutlets: string[];
 }
 
+export interface PlayerSeasonHistory {
+  season: string;
+  clubId?: string;
+  clubName: string;
+  leagueShortName?: string;
+  appearances: number;
+  goals: number;
+  assists: number;
+  avgRating?: number;
+}
+
 export interface Player {
   id: string;
   name: string;
@@ -73,6 +84,7 @@ export interface Player {
   retiringAtSeasonEnd?: boolean;
   retirementDecisionSeason?: string;
   promisedStaffRole?: StaffRole;
+  careerHistory?: PlayerSeasonHistory[];
   traits?: string[];
   personality?: PersonalityProfile;
 }
@@ -138,6 +150,15 @@ export interface TransferInstallment {
   createdSeason: string;
 }
 
+export interface FinanceLedgerEntry {
+  id: string;
+  season: string;
+  week: number;
+  category: 'prize' | 'tv' | 'transfer_in' | 'transfer_out' | 'installment' | 'board' | 'other';
+  label: string;
+  amountM: number; // positive = inflow, negative = outflow
+}
+
 export interface Club {
   id: string;
   leagueId: LeagueId;
@@ -174,10 +195,12 @@ export interface Club {
   ga: number;
   points: number;
   recentForm: ('W' | 'D' | 'L')[];
+  financeLedger?: FinanceLedgerEntry[];
 }
 
 export interface MatchEvent {
   minute: number;
+  addedMinute?: number;
   type: 'goal' | 'yellow' | 'red' | 'chance' | 'tactical' | 'injury';
   clubId: string;
   playerName?: string;
@@ -503,6 +526,7 @@ export interface TransferRecord {
   id: string;
   season?: string;
   week: number;
+  date?: string;
   type: 'in' | 'out' | 'world';
   playerName: string;
   position: Position;

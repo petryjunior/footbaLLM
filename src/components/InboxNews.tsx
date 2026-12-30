@@ -1,6 +1,8 @@
 import React from 'react';
 import { GameState, Language } from '../types/game';
 import { t, translateRole } from '../i18n';
+import { LinkedEntityText } from './PersonProfileModal';
+import { formatMatchweekDate } from '../utils/dates';
 import { Mail, Newspaper, MessageSquare } from 'lucide-react';
 
 interface InboxNewsProps {
@@ -83,7 +85,9 @@ export const InboxNews: React.FC<InboxNewsProps> = ({
               >
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <div className="font-semibold text-sm text-slate-100 flex items-center gap-2">
-                    <span>{msg.subject}</span>
+                    <span>
+                      <LinkedEntityText text={msg.subject} />
+                    </span>
                     {isThisWeek && (
                       <span className="text-[9px] uppercase font-black px-1.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shrink-0">
                         {isPt ? 'ESTA SEMANA' : 'THIS WEEK'}
@@ -91,13 +95,15 @@ export const InboxNews: React.FC<InboxNewsProps> = ({
                     )}
                   </div>
                   <span className="text-[11px] font-mono text-slate-500 shrink-0">
-                    {isPt ? 'R' : 'W'}{msg.week}
+                    {formatMatchweekDate(state.season, msg.week, language, state.maxWeeks)} • {isPt ? 'R' : 'W'}{msg.week}
                   </span>
                 </div>
                 <div className="text-xs text-slate-400 mb-2">
-                  {msg.sender} • <span className="text-slate-500">{translateRole(msg.role, language)}</span>
+                  <LinkedEntityText text={msg.sender} /> • <span className="text-slate-500">{translateRole(msg.role, language)}</span>
                 </div>
-                <p className="text-xs text-slate-300 leading-relaxed">{msg.body}</p>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  <LinkedEntityText text={msg.body} />
+                </p>
                 {msg.threadId && state.threads?.[msg.threadId] && (
                   <div className="mt-3 pt-2.5 border-t border-slate-800/70 flex justify-end">
                     <button
@@ -144,11 +150,15 @@ export const InboxNews: React.FC<InboxNewsProps> = ({
                     )}
                   </span>
                   <span className="font-mono text-slate-500">
-                    {isPt ? 'R' : 'W'}{item.week} • {catLabel(item.category)}
+                    {formatMatchweekDate(state.season, item.week, language, state.maxWeeks)} • {isPt ? 'R' : 'W'}{item.week} • {catLabel(item.category)}
                   </span>
                 </div>
-                <h3 className="font-semibold text-sm text-slate-100">{item.headline}</h3>
-                <p className="text-xs text-slate-400 leading-relaxed">{item.body}</p>
+                <h3 className="font-semibold text-sm text-slate-100">
+                  <LinkedEntityText text={item.headline} />
+                </h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  <LinkedEntityText text={item.body} />
+                </p>
               </div>
             );
           })}

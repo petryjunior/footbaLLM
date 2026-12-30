@@ -16,6 +16,7 @@ import {
   Sparkles,
   Building2,
   MessageSquare,
+  DollarSign,
 } from 'lucide-react';
 
 interface FinancesViewProps {
@@ -599,6 +600,46 @@ export const FinancesView: React.FC<FinancesViewProps> = ({
                     {isPt ? 'Restante' : 'Left'}: £{Number((inst.annualPaymentM * inst.yearsRemaining).toFixed(1))}M
                   </div>
                 </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Financial Movements / Cash Origin Ledger */}
+      {(userClub.financeLedger?.length ?? 0) > 0 && (
+        <div className="bg-slate-900/80 border border-slate-800 rounded-2xl p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-bold text-sm text-slate-100 flex items-center gap-2">
+              <DollarSign className="w-4 h-4 text-emerald-400" />
+              {isPt
+                ? 'Origem das Finanças e Movimentações Recentes'
+                : 'Cash Origins & Recent Financial Movements'}
+            </h3>
+            <span className="text-[11px] text-slate-400">
+              {userClub.financeLedger!.length}{' '}
+              {isPt ? 'registros' : 'entries'}
+            </span>
+          </div>
+          <div className="divide-y divide-slate-800/70 max-h-[260px] overflow-y-auto pr-1">
+            {userClub.financeLedger!.map((entry) => (
+              <div
+                key={entry.id}
+                className="py-2 flex items-center justify-between gap-3 text-xs"
+              >
+                <div className="min-w-0">
+                  <div className="font-medium text-slate-200 truncate">{entry.label}</div>
+                  <div className="text-[10px] text-slate-500 font-mono">
+                    {entry.season} • {isPt ? `Rodada ${entry.week}` : `Week ${entry.week}`}
+                  </div>
+                </div>
+                <span
+                  className={`font-mono font-bold shrink-0 ${
+                    entry.amountM >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {entry.amountM >= 0 ? '+' : ''}£{entry.amountM}M
+                </span>
               </div>
             ))}
           </div>

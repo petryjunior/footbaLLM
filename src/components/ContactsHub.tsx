@@ -6,7 +6,7 @@ import {
   getPlayerPersonality,
 } from '../data/personalities';
 import { ClubBadge } from './ClubBadge';
-import { usePersonProfile } from './PersonProfileModal';
+import { LinkedEntityText, usePersonProfile } from './PersonProfileModal';
 import { WageBudgetGate } from './WageBudgetGate';
 import { t, translateArchetype, translateMood, translateRole, translateTraits } from '../i18n';
 import { effectBadgeClass } from '../utils/effectStyles';
@@ -43,7 +43,8 @@ interface ContactsHubProps {
     contractYears: number,
     wageK: number,
     threadId: string,
-    boardOverride?: boolean
+    boardOverride?: boolean,
+    chatAgreedWageK?: number
   ) => { accepted: boolean; message: string; demandedWageK?: number; boardBlocked?: boolean };
   onCompleteNegotiatedSale?: (
     toClubId: string,
@@ -51,6 +52,7 @@ interface ContactsHubProps {
     feeM: number,
     threadId: string
   ) => void;
+  onOpenFreeAgentInTransfers?: (playerId: string) => void;
   onAppealBoardWage?: (
     playerName: string,
     wageK: number,
@@ -163,6 +165,7 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
   onSendMessage,
   onCompleteNegotiatedTransfer,
   onCompleteNegotiatedSale,
+  onOpenFreeAgentInTransfers,
   onAppealBoardWage,
   isSending,
   errorMsg,
@@ -180,11 +183,12 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
   const [termsFeedback, setTermsFeedback] = useState<string | null>(null);
   const [termsBoardBlocked, setTermsBoardBlocked] = useState(false);
   const [termsAppealTried, setTermsAppealTried] = useState(false);
-  const [salePlayerOverrideId, setSalePlayerOverrideId] = useState<string>('');
+  const [showSaleConfirmModal, setShowSaleConfirmModal] = useState(false);
+  const lastAutoOpenedMsgIdRef = useRef<string | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const lang = aiSettings.language ?? 'en';
-  const { openPlayerProfile, openPlayerByName } = usePersonProfile();
+  const { openPlayerProfile, openPlayerByName, openClubProfile, openClubByName } = usePersonProfile();
   const userClub = state.clubs[state.userClubId];
   const threads = state.threads ?? {};
 
@@ -247,8 +251,85 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
     if (latestBid) {
       suggestedFee = latestBid.counterFeeM ?? latestBid.offeredFeeM;
     }
+    let parsedWageK: number | undefined;
+    let parsedContractYears: number | undefined;
+    let parsedUpfrontM: number | undefined;
+    let parsedInstM: number | undefined;
+    let parsedInstYears: number | undefined;
+
     for (let i = activeThread.messages.length - 1; i >= 0; i--) {
-      const m = activeThread.messages[i].text.match(
+      const msgText = activeThread.messages[i].text;
+      // Extract agreed weekly wage if mentioned (e.g. "£13k a week", "£37k/w", "£37k semanais")
+      if (parsedWageK === undefined) {
+        const wMatch = msgText.match(
+          /(?:£|€|\$|r\$)\s*(\d+)\s*k\s*(?:a\s+week|per\s*[-]?\s*week|\/w\b|\/sem|semanais|por\s+semana)/i
+        );
+        if (wMatch) {
+          const wVal = Number(wMatch[1]);
+          if (Number.isFinite(wVal) && wVal >= 5 && wVal <= 600) parsedWageK = wVal;
+        }
+      }
+      // Extract contract length if mentioned (e.g. "4-year deal", "three years", "3 anos")
+      if (parsedContractYears === undefined) {
+        const yNum = msgText.match(/\b([1-5])\s*[-]?\s*(?:year|years|ano|anos)\b/i);
+        const yWord = !yNum
+          ? msgText.match(/\b(one|two|three|four|five|um|dois|tr[eê]s|quatro|cinco)\s*[-]?\s*(?:year|years|ano|anos)\b/i)
+          : null;
+        if (yNum) {
+          parsedContractYears = Number(yNum[1]);
+        } else if (yWord) {
+          const map: Record<string, number> = {
+            one: 1, um: 1, two: 2, dois: 2, three: 3, tres: 3, 'três': 3, four: 4, quatro: 4, five: 5, cinco: 5,
+          };
+          parsedContractYears = map[yWord[1].toLowerCase()];
+        }
+      }
+      // Extract explicit upfront + deferred split (e.g. "£4M now and £3.5M next year", "£4M upfront + £3.5M over 2 years")
+      if (parsedUpfrontM === undefined) {
+        const splitMatch = msgText.match(
+          /(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)\s*(?:now|upfront|[àa]\s+vista|agora)[^.\n]{0,30}?(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)\s*(?:next\s+year|over\s+(?:(\d)|two|three|dois|tr[eê]s)\s+(?:years?|seasons?|anos?)|em\s+(?:(\d)|dois|tr[eê]s)\s+(?:anos?|parcelas?)|no\s+pr[oó]ximo\s+ano|later|deferred)/i
+        );
+        if (splitMatch) {
+          const upVal = Number(splitMatch[1].replace(',', '.'));
+          const defVal = Number(splitMatch[2].replace(',', '.'));
+          if (Number.isFinite(upVal) && Number.isFinite(defVal) && upVal >= 0 && defVal > 0) {
+            parsedUpfrontM = upVal;
+            parsedInstM = defVal;
+            const yrDigit = splitMatch[3] || splitMatch[4];
+            if (yrDigit) {
+              parsedInstYears = Math.max(1, Math.min(3, Number(yrDigit)));
+            } else if (/three|tr[eê]s/i.test(splitMatch[0])) {
+              parsedInstYears = 3;
+            } else if (/two|dois/i.test(splitMatch[0])) {
+              parsedInstYears = 2;
+            } else {
+              parsedInstYears = 1; // "next year" / "no próximo ano"
+            }
+          }
+        } else {
+          // Pure yearly installments (e.g. "3 yearly installments of £2M" or "3 installments of 330k")
+          const pureInstM = msgText.match(
+            /\b(1|2|3|two|three|dois|tr[eê]s)\s+(?:yearly\s+|annual\s+)?(?:installments?|tranches?|parcelas?)\s+(?:of\s+|de\s+)?(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(m\b|k\b|milh[oõ]es|million)/i
+          );
+          if (pureInstM) {
+            const yrRaw = pureInstM[1].toLowerCase();
+            const yrs =
+              yrRaw === 'two' || yrRaw === 'dois'
+                ? 2
+                : yrRaw === 'three' || yrRaw === 'tres' || yrRaw === 'três'
+                  ? 3
+                  : Math.max(1, Math.min(3, Number(yrRaw) || 2));
+            const rawAmt = Number(pureInstM[2].replace(',', '.'));
+            const perYr = /k\b/i.test(pureInstM[3]) ? rawAmt / 1000 : rawAmt;
+            if (Number.isFinite(perYr) && perYr > 0) {
+              parsedUpfrontM = 0;
+              parsedInstYears = yrs;
+              parsedInstM = Number((perYr * yrs).toFixed(2));
+            }
+          }
+        }
+      }
+      const m = msgText.match(
         /(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)/i
       );
       if (m) {
@@ -258,12 +339,13 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
           break;
         }
       }
-      const mk = activeThread.messages[i].text.match(
-        /(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*k\b/i
+      // Only match £XXXk as transfer fee if NOT followed by wage/week units
+      const mk = msgText.match(
+        /(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*k\b(?!\s*(?:a\s+week|per\s*[-]?\s*week|\/w|\/sem|semanais|por\s+semana))/i
       );
       if (mk) {
         const parsedK = Number((Number(mk[1].replace(',', '.')) / 1000).toFixed(2));
-        if (Number.isFinite(parsedK) && parsedK > 0 && parsedK <= 300) {
+        if (Number.isFinite(parsedK) && parsedK >= 0.1 && parsedK <= 300) {
           suggestedFee = parsedK;
           break;
         }
@@ -285,7 +367,7 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
         contactText
       );
     const hasAgreementPhrase =
-      /deal\s+(?:is\s+)?(?:done|agreed|sealed|accepted)|we\s+accept|accept\s+your\s+offer|agreed\s+to\s+(?:the\s+)?(?:terms|fee|deal)|send\s+(?:over\s+)?the\s+(?:paperwork|contract)|we\s+have\s+a\s+deal|fechad[oa]|acordo\s+fechado|neg[oó]cio\s+fechado|aceitamos\s+a\s+proposta|temos\s+um\s+acordo|pode\s+enviar\s+o\s+contrato/i.test(
+      /deal\s+(?:is\s+)?(?:done|agreed|sealed|accepted)|we\s+accept|accept\s+your\s+offer|agreed\s+to\s+(?:the\s+)?(?:terms|fee|deal)|send\s+(?:over\s+)?the\s+(?:paperwork|contract)|we\s+have\s+a\s+deal|pleasure\s+doing\s+business|confirmation\s+button|make\s+(?:it|this)\s+official|sign\s+the\s+(?:official\s+)?(?:paperwork|contract)|all\s+agreed|terms\s+are\s+agreed|fechad[oa]|acordo\s+fechado|neg[oó]cio\s+fechado|aceitamos\s+a\s+proposta|temos\s+um\s+acordo|pode\s+enviar\s+o\s+contrato|bot[aã]o\s+de\s+confirma[cç][aã]o|tornar\s+oficial|prazer\s+fazer\s+neg[oó]cio/i.test(
         contactText
       );
     const chatAgreed = Boolean(
@@ -295,7 +377,9 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
 
     const agreedFee = bidAccepted
       ? latestBid!.offeredFeeM
-      : Number(Math.max(0.5, suggestedFee).toFixed(1));
+      : parsedUpfrontM !== undefined && parsedInstM !== undefined
+        ? Number((parsedUpfrontM + parsedInstM).toFixed(2))
+        : Number(Math.max(0.5, suggestedFee).toFixed(1));
 
     return {
       signed: false as const,
@@ -304,6 +388,12 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
       latestBid,
       canFinalize,
       agreedFee,
+      agreedUpfrontM: parsedUpfrontM,
+      agreedInstM: parsedInstM,
+      agreedInstYears: parsedInstYears,
+      agreedWageK: parsedWageK,
+      agreedContractYears: parsedContractYears,
+      lastContactMsgId: lastContactMsg?.id ?? null,
       suggestedFee: Number(Math.min(agreedFee, userClub.budgetM).toFixed(1)),
       hasConversation: activeThread.messages.length > 0,
     };
@@ -340,22 +430,36 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
       });
     }
 
-    // 2. Find latest fee mentioned in the thread (preferring contact messages, fallback to any message)
+    // 2. Find latest fee mentioned in the thread (currency symbol optional, handles "6.5 million pounds" too!)
     let agreedFee = liveOffer?.offerM ?? 0;
     const findFeeInMessages = (onlyContact: boolean) => {
       for (let i = activeThread.messages.length - 1; i >= 0; i--) {
         if (onlyContact && activeThread.messages[i].sender !== 'contact') continue;
-        const mM = activeThread.messages[i].text.match(
-          /(?:£|€|\$|r\$)\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)/i
+        const txt = activeThread.messages[i].text;
+        // Prefer an explicit "X million total" / "£XM total" figure if present
+        const totalMatch = txt.match(
+          /(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)(?:\s+pounds)?\s+total/i
         );
-        if (mM) {
-          const val = Number(mM[1].replace(',', '.'));
+        if (totalMatch) {
+          const val = Number(totalMatch[1].replace(',', '.'));
           if (Number.isFinite(val) && val > 0 && val <= 300) return val;
         }
-        const mK = activeThread.messages[i].text.match(/(?:£|€|\$|r\$)\s*(\d+(?:[.,]\d+)?)\s*k\b/i);
+        // Otherwise take the LAST valid £XM / X million figure in the message (avoids picking an echoed rejected number!)
+        const allM = [
+          ...txt.matchAll(/(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)/gi),
+        ];
+        if (allM.length > 0) {
+          for (let j = allM.length - 1; j >= 0; j--) {
+            const val = Number(allM[j][1].replace(',', '.'));
+            if (Number.isFinite(val) && val > 0 && val <= 300) return val;
+          }
+        }
+        const mK = txt.match(
+          /(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*k\b(?!\s*(?:a\s+week|per\s*[-]?\s*week|\/w|\/sem|semanais|por\s+semana))/i
+        );
         if (mK) {
           const val = Number((Number(mK[1].replace(',', '.')) / 1000).toFixed(2));
-          if (Number.isFinite(val) && val > 0 && val <= 300) return val;
+          if (Number.isFinite(val) && val >= 0.1 && val <= 300) return val;
         }
       }
       return 0;
@@ -365,28 +469,65 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
     if (anyFee > 0) agreedFee = anyFee;
     if (agreedFee <= 0) return null;
 
-    const chosenPlayer =
-      (salePlayerOverrideId
-        ? userClub.players.find((p) => p.id === salePlayerOverrideId)
-        : undefined) ??
-      targetPlayer ??
-      [...userClub.players].sort((a, b) => b.valueM - a.valueM)[0];
-    if (!chosenPlayer) return null;
+    // NEVER fall back to an unrelated squad player — only show the sale bar if the exact player in chat/offer is on your roster!
+    if (!targetPlayer) return null;
 
     return {
       buyerClub,
-      player: chosenPlayer,
-      autoMatched: Boolean(targetPlayer),
+      player: targetPlayer,
       agreedFee: Number(agreedFee.toFixed(2)),
       canComplete: true,
     };
-  }, [activeThread, state.clubs, state.incomingOffers, userClub.id, userClub.players, salePlayerOverrideId]);
+  }, [activeThread, state.clubs, state.incomingOffers, userClub.id, userClub.players]);
+
+  const openTermsConfirmationModal = () => {
+    if (!negotiationInfo || negotiationInfo.signed) return;
+    const total = negotiationInfo.agreedFee;
+    const hasExplicitSplit =
+      negotiationInfo.agreedUpfrontM !== undefined && negotiationInfo.agreedInstM !== undefined;
+    const upfront = hasExplicitSplit
+      ? Number(Math.min(negotiationInfo.agreedUpfrontM!, userClub.budgetM).toFixed(2))
+      : Number(Math.min(total, userClub.budgetM).toFixed(2));
+    const rem = hasExplicitSplit
+      ? Number(Math.max(0, total - upfront).toFixed(2))
+      : Number(Math.max(0, total - upfront).toFixed(2));
+    const yrs =
+      negotiationInfo.agreedInstYears ??
+      (rem > 0 ? (negotiationInfo.latestBid?.installmentYears ?? 2) : 2);
+    setTermsUpfront(upfront);
+    setTermsInstYears(yrs);
+    setTermsInstAnnual(rem > 0 ? Number((rem / yrs).toFixed(2)) : 0);
+    setTermsContractYears(
+      negotiationInfo.agreedContractYears ?? (negotiationInfo.player.age >= 33 ? 2 : 3)
+    );
+    setTermsWageK(
+      negotiationInfo.agreedWageK ?? Math.max(5, Math.round(negotiationInfo.player.wageK * 1.1))
+    );
+    setTermsFeedback(null);
+    setTermsBoardBlocked(false);
+    setTermsAppealTried(false);
+    setShowTermsModal(true);
+  };
 
   useEffect(() => {
     setShowTermsModal(false);
+    setShowSaleConfirmModal(false);
     setTermsFeedback(null);
-    setSalePlayerOverrideId('');
   }, [activeThread?.id]);
+
+  // Automatically open the confirmation pop-up when an agent confirms a deal in chat!
+  useEffect(() => {
+    if (
+      negotiationInfo &&
+      !negotiationInfo.signed &&
+      negotiationInfo.canFinalize &&
+      negotiationInfo.lastContactMsgId &&
+      lastAutoOpenedMsgIdRef.current !== negotiationInfo.lastContactMsgId
+    ) {
+      lastAutoOpenedMsgIdRef.current = negotiationInfo.lastContactMsgId;
+      openTermsConfirmationModal();
+    }
+  }, [negotiationInfo?.canFinalize, negotiationInfo?.lastContactMsgId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -816,23 +957,27 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
               <div className="px-5 py-2.5 border-b border-slate-800 bg-indigo-950/40 flex flex-wrap items-center justify-between gap-3">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-slate-200">
                   <Handshake className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>{lang === 'pt-BR' ? 'Vender' : 'Sell'}</span>
-                  <select
-                    value={outgoingSaleInfo.player.id}
-                    onChange={(e) => setSalePlayerOverrideId(e.target.value)}
-                    className="px-2 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-bold text-white"
-                  >
-                    {[...userClub.players]
-                      .sort((a, b) => b.rating - a.rating)
-                      .map((pl) => (
-                        <option key={pl.id} value={pl.id}>
-                          {pl.name} ({pl.position}, {pl.rating} OVR)
-                        </option>
-                      ))}
-                  </select>
                   <span>
-                    {lang === 'pt-BR' ? 'para ' : 'to '}
-                    <strong className="text-indigo-300">{outgoingSaleInfo.buyerClub.name}</strong> —{' '}
+                    {lang === 'pt-BR' ? 'Proposta por ' : 'Offer for '}
+                    <button
+                      type="button"
+                      onClick={() => openPlayerProfile(outgoingSaleInfo.player, userClub)}
+                      className="font-bold text-white hover:text-emerald-300 underline decoration-emerald-400/50 underline-offset-2 cursor-pointer"
+                    >
+                      {outgoingSaleInfo.player.name}
+                    </button>{' '}
+                    <span className="text-slate-400">
+                      ({outgoingSaleInfo.player.position}, {outgoingSaleInfo.player.rating} OVR)
+                    </span>{' '}
+                    {lang === 'pt-BR' ? 'do ' : 'from '}
+                    <button
+                      type="button"
+                      onClick={() => openClubProfile(outgoingSaleInfo.buyerClub)}
+                      className="font-bold text-indigo-300 hover:text-sky-200 underline decoration-indigo-400/50 underline-offset-2 cursor-pointer"
+                    >
+                      {outgoingSaleInfo.buyerClub.name}
+                    </button>{' '}
+                    —{' '}
                     <strong className="text-emerald-400 font-mono">
                       £{outgoingSaleInfo.agreedFee}M
                     </strong>
@@ -841,20 +986,13 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
                 {outgoingSaleInfo.canComplete && (
                   <button
                     disabled={userClub.players.length <= 16}
-                    onClick={() =>
-                      onCompleteNegotiatedSale(
-                        outgoingSaleInfo.buyerClub.id,
-                        outgoingSaleInfo.player.id,
-                        outgoingSaleInfo.agreedFee,
-                        activeThread.id
-                      )
-                    }
+                    onClick={() => setShowSaleConfirmModal(true)}
                     className="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     {lang === 'pt-BR'
-                      ? `Concluir Venda (+£${outgoingSaleInfo.agreedFee}M)`
-                      : `Complete Sale (+£${outgoingSaleInfo.agreedFee}M)`}
+                      ? `Revisar e Vender (+£${outgoingSaleInfo.agreedFee}M)`
+                      : `Review & Sell (+£${outgoingSaleInfo.agreedFee}M)`}
                   </button>
                 )}
               </div>
@@ -877,7 +1015,15 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
                     <div className="flex items-center gap-2 text-xs text-slate-300">
                       <Handshake className="w-4 h-4 text-emerald-400 shrink-0" />
                       <span>
-                        <strong className="text-slate-100">{negotiationInfo.player.name}</strong>{' '}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openPlayerProfile(negotiationInfo.player, negotiationInfo.sellerClub)
+                          }
+                          className="font-bold text-slate-100 hover:text-emerald-300 underline decoration-emerald-400/50 underline-offset-2 cursor-pointer"
+                        >
+                          {negotiationInfo.player.name}
+                        </button>{' '}
                         ({negotiationInfo.player.position}, {negotiationInfo.player.rating} OVR •{' '}
                         {negotiationInfo.sellerClub.shortName}) —{' '}
                         <strong className="text-emerald-400">
@@ -889,19 +1035,7 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
                     </div>
                     <div className="flex items-center gap-2">
                       <button
-                        onClick={() => {
-                          const total = negotiationInfo.agreedFee;
-                          const upfront = Number(Math.min(total, userClub.budgetM).toFixed(2));
-                          const rem = Number(Math.max(0, total - upfront).toFixed(2));
-                          const yrs = rem > 0 ? (negotiationInfo.latestBid?.installmentYears ?? 3) : 2;
-                          setTermsUpfront(upfront);
-                          setTermsInstYears(yrs);
-                          setTermsInstAnnual(rem > 0 ? Number((rem / yrs).toFixed(2)) : 0);
-                          setTermsContractYears(negotiationInfo.player.age >= 33 ? 2 : 3);
-                          setTermsWageK(Math.max(5, Math.round(negotiationInfo.player.wageK * 1.1)));
-                          setTermsFeedback(null);
-                          setShowTermsModal(true);
-                        }}
+                        onClick={openTermsConfirmationModal}
                         className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition cursor-pointer"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -916,7 +1050,15 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
                     <div className="flex items-center gap-2 text-slate-300">
                       <Handshake className="w-4 h-4 text-slate-500 shrink-0" />
                       <span>
-                        <strong className="text-slate-100">{negotiationInfo.player.name}</strong>{' '}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openPlayerProfile(negotiationInfo.player, negotiationInfo.sellerClub)
+                          }
+                          className="font-bold text-slate-100 hover:text-emerald-300 underline decoration-emerald-400/50 underline-offset-2 cursor-pointer"
+                        >
+                          {negotiationInfo.player.name}
+                        </button>{' '}
                         ({negotiationInfo.player.position}, {negotiationInfo.player.rating} OVR •{' '}
                         {negotiationInfo.sellerClub.shortName} • Est. £{negotiationInfo.player.valueM}M)
                       </span>
@@ -987,7 +1129,7 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
                         : 'bg-slate-950 border border-slate-800 text-slate-200 rounded-bl-sm'
                     }`}
                   >
-                    {m.text}
+                    <LinkedEntityText text={m.text} />
                   </div>
                   {m.scoutedPlayers && m.scoutedPlayers.length > 0 && (
                     <div className="mt-2 max-w-[92%] w-full rounded-xl bg-slate-950/90 border border-emerald-500/30 p-3 space-y-2">
@@ -1039,7 +1181,14 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
                                   {sp.rating}
                                 </span>
                                 <span className="text-[11px] text-slate-400">
-                                  {sp.age}y • {sp.clubName}
+                                  {sp.age}y •{' '}
+                                  <button
+                                    type="button"
+                                    onClick={() => openClubByName(sp.clubName)}
+                                    className="hover:text-sky-300 hover:underline cursor-pointer"
+                                  >
+                                    {sp.clubName}
+                                  </button>
                                 </span>
                               </div>
                               <div className="flex items-center gap-2 shrink-0">
@@ -1057,6 +1206,14 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
                                     className="px-2 py-0.5 rounded bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-300 text-[10px] font-semibold cursor-pointer"
                                   >
                                     {lang === 'pt-BR' ? 'Agente' : 'Agent'}
+                                  </button>
+                                )}
+                                {liveFa && onOpenFreeAgentInTransfers && (
+                                  <button
+                                    onClick={() => onOpenFreeAgentInTransfers(liveFa.id)}
+                                    className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-[10px] font-semibold cursor-pointer"
+                                  >
+                                    {lang === 'pt-BR' ? 'Contratar' : 'Sign Free'}
                                   </button>
                                 )}
                               </div>
@@ -1205,109 +1362,68 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
               </button>
             </div>
 
-            {/* Transfer Fee & Installments Breakdown */}
-            <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2.5 text-xs">
+            {/* Locked Agreed Terms Summary (read-only — renegotiate in chat to change) */}
+            <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2 text-xs">
+              <div className="text-[10px] uppercase tracking-wider font-bold text-slate-500">
+                {lang === 'pt-BR' ? 'Termos Acordados na Negociação' : 'Agreed Deal Summary'}
+              </div>
               <div className="flex items-center justify-between">
                 <span className="text-slate-400">
-                  {lang === 'pt-BR' ? 'Pagamento à Vista (£M)' : 'Upfront Cash (£M)'}
+                  {lang === 'pt-BR' ? 'Pagamento à Vista' : 'Upfront Cash'}
                 </span>
-                <span className="text-[11px] text-slate-500">
-                  {lang === 'pt-BR' ? `Caixa: £${userClub.budgetM}M` : `Budget: £${userClub.budgetM}M`}
+                <span className="font-mono font-bold text-slate-100">
+                  £{termsUpfront}M{' '}
+                  <span className="text-[11px] font-normal text-slate-500">
+                    ({lang === 'pt-BR' ? 'Caixa' : 'Budget'}: £{userClub.budgetM}M)
+                  </span>
                 </span>
               </div>
-              <input
-                type="number"
-                min={0}
-                max={userClub.budgetM}
-                step={0.1}
-                value={termsUpfront}
-                onChange={(e) => setTermsUpfront(Math.max(0, Math.min(userClub.budgetM, Number(e.target.value) || 0)))}
-                className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 font-mono text-sm"
-              />
-
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-slate-400">
-                  {lang === 'pt-BR' ? 'Parcela Anual (£M/ano)' : 'Yearly Installment (£M/yr)'}
-                </span>
-                <div className="flex items-center gap-1">
-                  {[1, 2, 3].map((yr) => (
-                    <button
-                      key={yr}
-                      onClick={() => setTermsInstYears(yr)}
-                      className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
-                        termsInstYears === yr
-                          ? 'bg-sky-500/20 border border-sky-500/50 text-sky-300'
-                          : 'bg-slate-800 text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {yr}y
-                    </button>
-                  ))}
+              {termsInstAnnual > 0 && (
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">
+                    {lang === 'pt-BR' ? 'Parcelas Anuais' : 'Yearly Installments'}
+                  </span>
+                  <span className="font-mono font-bold text-sky-300">
+                    £{termsInstAnnual}M/{lang === 'pt-BR' ? 'ano' : 'yr'} × {termsInstYears}
+                  </span>
                 </div>
-              </div>
-              <input
-                type="number"
-                min={0}
-                max={40}
-                step={0.05}
-                value={termsInstAnnual}
-                onChange={(e) => setTermsInstAnnual(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 font-mono text-sm"
-              />
-              <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-800">
-                <span className="text-slate-400">
-                  {lang === 'pt-BR' ? 'Pacote Total:' : 'Total Package:'}
-                </span>
-                <span className="font-mono font-bold text-emerald-400">
-                  £{Number((termsUpfront + termsInstAnnual * termsInstYears).toFixed(2))}M
-                  {termsInstAnnual > 0
-                    ? ` (£${termsUpfront}M + £${termsInstAnnual}M/yr × ${termsInstYears}y)`
-                    : ''}
-                </span>
-              </div>
-            </div>
-
-            {/* Personal Terms: Contract Length & Weekly Wage */}
-            <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between">
+              )}
+              <div className="flex items-center justify-between pt-1.5 border-t border-slate-800">
                 <span className="text-slate-300 font-semibold">
+                  {lang === 'pt-BR' ? 'Pacote Total' : 'Total Transfer Package'}
+                </span>
+                <span className="font-mono font-black text-emerald-400 text-sm">
+                  £{Number((termsUpfront + termsInstAnnual * termsInstYears).toFixed(2))}M
+                </span>
+              </div>
+              <div className="flex items-center justify-between pt-1.5 border-t border-slate-800">
+                <span className="text-slate-400">
                   {lang === 'pt-BR' ? 'Duração do Contrato' : 'Contract Length'}
                 </span>
-                <div className="flex items-center gap-1">
-                  {[1, 2, 3, 4, 5].map((y) => (
-                    <button
-                      key={y}
-                      onClick={() => setTermsContractYears(y)}
-                      className={`px-2 py-0.5 rounded text-[11px] font-bold cursor-pointer ${
-                        termsContractYears === y
-                          ? 'bg-emerald-500 text-slate-950'
-                          : 'bg-slate-800 text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      {y}y
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-1">
-                <span className="text-slate-300 font-semibold">
-                  {lang === 'pt-BR' ? 'Salário Semanal (£k/sem)' : 'Weekly Wage (£k/w)'}
+                <span className="font-mono font-bold text-slate-100">
+                  {termsContractYears}{' '}
+                  {lang === 'pt-BR'
+                    ? termsContractYears === 1
+                      ? 'ano'
+                      : 'anos'
+                    : termsContractYears === 1
+                      ? 'year'
+                      : 'years'}
                 </span>
-                <span className="font-mono font-bold text-emerald-400">£{termsWageK}k/w</span>
               </div>
-              <input
-                type="number"
-                min={5}
-                max={600}
-                step={1}
-                value={termsWageK}
-                onChange={(e) => {
-                  setTermsWageK(Math.max(5, Math.round(Number(e.target.value) || 5)));
-                  setTermsBoardBlocked(false);
-                }}
-                className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-100 font-mono text-sm"
-              />
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">
+                  {lang === 'pt-BR' ? 'Salário Semanal' : 'Weekly Wage'}
+                </span>
+                <span className="font-mono font-bold text-emerald-400">
+                  £{termsWageK}k/{lang === 'pt-BR' ? 'sem' : 'w'}
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 pt-1">
+                {lang === 'pt-BR'
+                  ? 'Valores travados conforme o acordo no chat. Para alterar, cancele e renegocie na conversa.'
+                  : 'Terms are locked to what was agreed in chat. Cancel and renegotiate in chat to change them.'}
+              </p>
             </div>
 
             <WageBudgetGate
@@ -1331,7 +1447,8 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
                     termsContractYears,
                     termsWageK,
                     activeThread.id,
-                    true
+                    true,
+                    negotiationInfo.agreedWageK
                   );
                   if (res.accepted) {
                     setShowTermsModal(false);
@@ -1376,7 +1493,8 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
                     termsContractYears,
                     termsWageK,
                     activeThread.id,
-                    false
+                    false,
+                    negotiationInfo.agreedWageK
                   );
                   if (res.accepted) {
                     setShowTermsModal(false);
@@ -1393,6 +1511,99 @@ export const ContactsHub: React.FC<ContactsHubProps> = ({
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 {lang === 'pt-BR' ? 'Assinar Contrato' : 'Sign Player'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Outgoing Sale Confirmation Popup Modal (prevents accidental wrong-player sales!) */}
+      {showSaleConfirmModal && outgoingSaleInfo && onCompleteNegotiatedSale && activeThread && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowSaleConfirmModal(false)}
+        >
+          <div
+            className="w-full max-w-md bg-slate-900 border border-indigo-500/50 rounded-2xl p-5 shadow-2xl space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-[11px] uppercase tracking-wider font-bold text-indigo-300">
+                  {lang === 'pt-BR' ? 'Confirmar Venda de Jogador' : 'Confirm Player Sale'}
+                </div>
+                <div className="text-base font-bold text-white mt-0.5">
+                  {outgoingSaleInfo.player.name}{' '}
+                  <span className="text-xs font-mono text-emerald-400">
+                    {outgoingSaleInfo.player.rating} OVR
+                  </span>
+                </div>
+                <div className="text-xs text-slate-400">
+                  {outgoingSaleInfo.player.position} • {outgoingSaleInfo.player.age}y •{' '}
+                  {lang === 'pt-BR'
+                    ? `Valor de mercado £${outgoingSaleInfo.player.valueM}M`
+                    : `Market Value £${outgoingSaleInfo.player.valueM}M`}
+                </div>
+              </div>
+              <button
+                onClick={() => setShowSaleConfirmModal(false)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">
+                  {lang === 'pt-BR' ? 'Clube Comprador' : 'Buying Club'}
+                </span>
+                <span className="font-bold text-slate-100 flex items-center gap-1.5">
+                  <ClubBadge club={outgoingSaleInfo.buyerClub} size="xs" />
+                  {outgoingSaleInfo.buyerClub.name}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">
+                  {lang === 'pt-BR' ? 'Valor da Venda' : 'Transfer Fee'}
+                </span>
+                <span className="font-mono font-black text-emerald-400 text-sm">
+                  +£{outgoingSaleInfo.agreedFee}M
+                </span>
+              </div>
+              <div className="flex items-center justify-between pt-1 border-t border-slate-800 text-[11px]">
+                <span className="text-slate-400">
+                  {lang === 'pt-BR' ? 'Salário liberado na folha' : 'Weekly wages freed'}
+                </span>
+                <span className="font-mono text-sky-300">
+                  -£{outgoingSaleInfo.player.wageK}k/{lang === 'pt-BR' ? 'sem' : 'w'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                onClick={() => setShowSaleConfirmModal(false)}
+                className="px-4 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold cursor-pointer"
+              >
+                {lang === 'pt-BR' ? 'Cancelar' : 'Cancel'}
+              </button>
+              <button
+                onClick={() => {
+                  onCompleteNegotiatedSale(
+                    outgoingSaleInfo.buyerClub.id,
+                    outgoingSaleInfo.player.id,
+                    outgoingSaleInfo.agreedFee,
+                    activeThread.id
+                  );
+                  setShowSaleConfirmModal(false);
+                }}
+                className="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                {lang === 'pt-BR'
+                  ? `Confirmar Venda (+£${outgoingSaleInfo.agreedFee}M)`
+                  : `Confirm Sale (+£${outgoingSaleInfo.agreedFee}M)`}
               </button>
             </div>
           </div>

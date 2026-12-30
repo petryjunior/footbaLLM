@@ -29,6 +29,7 @@ import {
   signFreeAgent,
   simulateMatchweek,
   startLiveMatchSession,
+  startSecondHalfSession,
   stepLiveMatchMinute,
   toggleListPlayer,
 } from './engine/simulation';
@@ -66,9 +67,11 @@ import { UnemployedScreen } from './components/UnemployedScreen';
 import { FinancesView } from './components/FinancesView';
 import { ClubOverview } from './components/ClubOverview';
 import { PersonProfileProvider } from './components/PersonProfileModal';
+import { formatMatchweekDate } from './utils/dates';
 import {
   Sparkles,
   Building2,
+  Calendar,
   MessageSquare,
   Users,
   ArrowLeftRight,
@@ -268,6 +271,7 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<Tab>('command');
   const [squadSubView, setSquadSubView] = useState<'squad' | 'staff' | 'youth'>('squad');
+  const [pendingFreeAgentId, setPendingFreeAgentId] = useState<string | null>(null);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(() => {
     try {
       return localStorage.getItem('pax_football_last_thread_id') || 'scout_chief';
@@ -384,18 +388,29 @@ export default function App() {
   const handleStepLiveMinute = () => {
     if (!liveSession) return;
     const next = stepLiveMatchMinute(liveSession, gameState);
-    if (next.minute >= 90) {
-      commitFinishedLiveSession(next);
-    } else {
-      setLiveSession(next);
-    }
+    setLiveSession(next);
+  };
+
+  const handleStartSecondHalf = () => {
+    setLiveSession((prev) => (prev ? startSecondHalfSession(prev) : prev));
+  };
+
+  const handleFinalizeLiveMatch = () => {
+    if (!liveSession) return;
+    commitFinishedLiveSession(liveSession);
   };
 
   const handleSkipLiveToFT = () => {
     if (!liveSession) return;
     let cur = liveSession;
-    while (cur.minute < 90) {
-      cur = stepLiveMatchMinute(cur, gameState);
+    let guard = 0;
+    while (cur.whistle !== 'ft' && guard < 130) {
+      if (cur.whistle === 'ht') {
+        cur = startSecondHalfSession(cur);
+      } else {
+        cur = stepLiveMatchMinute(cur, gameState);
+      }
+      guard++;
     }
     commitFinishedLiveSession(cur);
   };
@@ -489,7 +504,7 @@ export default function App() {
   };
 
   const handleAdvanceSeason = () => {
-    const updated = evaluateSeasonRetirements(advanceToNextSeason(gameState), lang);
+    const updated = evaluateSeasonRetirements(advanceToNextSeason(gameState, lang), lang);
     setGameState(updated);
     setActiveTab('command');
   };
@@ -794,15 +809,30 @@ export default function App() {
             <ClubBadge club={userClub} size="md" />
             <div>
               <div className="font-bold text-sm flex items-center gap-2">
-                {userClub.name}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('club')}
+                  className="hover:text-emerald-300 hover:underline cursor-pointer"
+                >
+                  {userClub.name}
+                </button>
                 <span className="text-xs font-mono px-2 py-0.5 rounded bg-slate-800 text-emerald-400">
                   #{rank} {gameState.leagues[gameState.userLeagueId]?.shortName ?? 'PL'}
                 </span>
               </div>
-              <div className="text-xs text-slate-400">
-                {gameState.managerName} •{' '}
-                <span className="font-mono text-slate-200 font-semibold">{gameState.season}</span> •{' '}
-                {t(lang, 'week')} {Math.min(gameState.week, gameState.maxWeeks)}/{gameState.maxWeeks}
+              <div className="text-xs text-slate-400 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                <span>{gameState.managerName}</span>
+                <span>•</span>
+                <span className="font-mono text-slate-200 font-semibold">{gameState.season}</span>
+                <span>•</span>
+                <span>
+                  {t(lang, 'week')} {Math.min(gameState.week, gameState.maxWeeks)}/{gameState.maxWeeks}
+                </span>
+                <span>•</span>
+                <span className="inline-flex items-center gap-1 font-mono text-emerald-300 font-semibold">
+                  <Calendar className="w-3 h-3" />
+                  {formatMatchweekDate(gameState.season, gameState.week, lang, gameState.maxWeeks)}
+                </span>
               </div>
             </div>
           </div>
@@ -913,7 +943,7 @@ export default function App() {
               setGameState((prev) => {
                 if (!prev) return prev;
                 if (prev.week > prev.maxWeeks) {
-                  const nextSeason = advanceToNextSeason(prev);
+                  const nextSeason = advanceToNextSeason(prev, lang);
                   return runWeeklyWorldPulse(nextSeason, lang);
                 }
                 const simmed = simulateMatchweek(prev);
@@ -963,7 +993,8 @@ export default function App() {
               contractYears,
               wageK,
               threadId,
-              boardOverride
+              boardOverride,
+              chatAgreedWageK
             ) => {
               const res = completeNegotiatedTransfer(
                 gameState,
@@ -976,7 +1007,8 @@ export default function App() {
                 installmentYears,
                 contractYears,
                 wageK,
-                boardOverride
+                boardOverride,
+                chatAgreedWageK
               );
               if (res.accepted) setGameState(res.state);
               return {
@@ -993,6 +1025,10 @@ export default function App() {
                   : prev
               )
             }
+            onOpenFreeAgentInTransfers={(playerId) => {
+              setPendingFreeAgentId(playerId);
+              setActiveTab('transfers');
+            }}
             onAppealBoardWage={(playerName, wageK, pitch) => {
               const res = appealBoardForWageSigning(gameState, playerName, wageK, pitch, lang);
               setGameState(res.state);
@@ -1201,6 +1237,8 @@ export default function App() {
               setGameState(res.state);
               return { approved: res.approved, chancePct: res.chancePct, message: res.message };
             }}
+            initialFreeAgentId={pendingFreeAgentId}
+            onConsumeInitialFreeAgent={() => setPendingFreeAgentId(null)}
           />
         )}
         {activeTab === 'finances' && (
@@ -1235,6 +1273,8 @@ export default function App() {
             onContinue={() => setActiveTab('command')}
             onUpdateTactics={handleUpdateLiveTactics}
             onStepLiveMinute={handleStepLiveMinute}
+            onStartSecondHalf={handleStartSecondHalf}
+            onFinalizeLiveMatch={handleFinalizeLiveMatch}
             onSkipLiveToFT={handleSkipLiveToFT}
             onLiveSub={handleLiveSub}
             onMakeSub={(fixtureId, outId, inId, min) =>
@@ -1254,7 +1294,11 @@ export default function App() {
           />
         )}
         {activeTab === 'continental' && (
-          <ContinentalView state={gameState} onMessageManager={handleMessageManager} />
+          <ContinentalView
+            state={gameState}
+            language={lang}
+            onMessageManager={handleMessageManager}
+          />
         )}
         {activeTab === 'inbox' && (
           <InboxNews

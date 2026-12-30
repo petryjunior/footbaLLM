@@ -29,6 +29,7 @@ import {
   ActiveStoryline,
   Club,
   ContinentalCompId,
+  FinanceLedgerEntry,
   Pressing,
   ScoutReport,
   ScoutReportEntry,
@@ -1305,7 +1306,7 @@ export function applyAIAdjudication(
         week: state.week,
         outlet: 'Fabrizio Romano',
         headline: `HERE WE GO! ${userClub.name} sign ${movedPlayer.name} from ${sellerName} for £${effectiveFee}M`,
-        body: `Negotiations succeeded! ${movedPlayer.name} (${movedPlayer.rating} OVR) has arrived immediately at ${userClub.stadium}.`,
+        body: `Negotiations succeeded! ${movedPlayer.name} has arrived immediately at ${userClub.stadium}.`,
         category: 'transfer',
       });
 
@@ -1723,29 +1724,22 @@ export function applyContactReply(
       replyLower
     );
 
-  // NEVER auto-sign incoming players from a chat message — the manager must always review
-  // the final fee/installments AND negotiate personal terms (weekly wage + contract length)
-  // via the Finalize / Personal Terms modal before a signing is executed!
-  // Only allow unconditional outgoing sales ('sell') from rival manager negotiations.
-  const resolvedTransfers = [...(rawEff.transfers ?? [])].filter((tr) => {
-    const rawType = String((tr as unknown as Record<string, unknown>).type ?? 'sign').toLowerCase();
-    if (rawType === 'sign' || rawType === 'buy' || rawType === 'in' || rawType === 'transfer') {
-      return false;
-    }
-    if (rejectsDeal || isConditionalOrCounter) {
-      return false;
-    }
-    return true;
-  });
+  // NEVER execute transfers or deduct transfer money directly from chat messages!
+  // Both incoming signings and outgoing sales MUST be explicitly confirmed by the user
+  // via a confirmation popup modal showing exact player, fee, installments, and wages.
+  const canAdjustBudgetInChat = thread.category === 'board' || thread.category === 'sponsor';
+  const sanitizedBudgetDeltaM = canAdjustBudgetInChat
+    ? isSpamming
+      ? Math.min(0, rawEff.budgetDeltaM ?? 0)
+      : rawEff.budgetDeltaM
+    : 0;
 
   const sanitizedEffects: AIAdjudicationResult['effects'] = {
     teamMoraleDelta: capPos(rawEff.teamMoraleDelta, 4, -8),
     boardConfidenceDelta: capPos(rawEff.boardConfidenceDelta, 4, -10),
     fanSupportDelta: capPos(rawEff.fanSupportDelta, 4, -8),
-    budgetDeltaM: isSpamming
-      ? Math.min(0, rawEff.budgetDeltaM ?? 0)
-      : rawEff.budgetDeltaM,
-    transfers: resolvedTransfers, // Negotiations can always close a deal!
+    budgetDeltaM: sanitizedBudgetDeltaM,
+    transfers: [], // Transfers are NEVER auto-executed by chat; always confirmed via UI modal!
     newStorylines: rawEff.newStorylines,
     resolvedStorylineTitles: rawEff.resolvedStorylineTitles,
     // Match modifiers from direct chat: allowed only on 1st chat of the week, capped to [-2, +2]
@@ -1798,10 +1792,16 @@ export function applyContactReply(
     fatigueNotes.push('Diminishing returns (2nd talk this week)');
   }
 
+  // Strip premature 'transfer' headlines from negotiation chats (official news fires only when confirmed in UI!)
+  const safeHeadlines =
+    thread.category === 'agent' || thread.category === 'manager' || (thread.category === 'player' && thread.clubId !== state.userClubId)
+      ? (result.headlines ?? []).filter((h) => h.category !== 'transfer')
+      : result.headlines ?? [];
+
   // Reuse applyAIAdjudication for all mechanical mutations without consuming actionLog / weekly directive cap
   const tempResult: AIAdjudicationResult = {
     narrative: result.reply,
-    headlines: result.headlines ?? [],
+    headlines: safeHeadlines,
     inboxMessages: [],
     effects: sanitizedEffects,
     tokensUsed: result.tokensUsed,
@@ -1932,17 +1932,25 @@ export function applyContactReply(
     const mentionedOwnPlayer = uClub?.players.find(
       (p) => p.name.length >= 4 && recentChatText.toLowerCase().includes(p.name.toLowerCase())
     );
-    const feeInReplyM = result.reply.match(
-      /(?:£|€|\$|r\$)\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)/i
+    const totalInReply = result.reply.match(
+      /(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)(?:\s+pounds)?\s+total/i
     );
-    const feeInReplyK = !feeInReplyM
-      ? result.reply.match(/(?:£|€|\$|r\$)\s*(\d+(?:[.,]\d+)?)\s*k\b/i)
-      : null;
-    const parsedOfferM = feeInReplyM
-      ? Number(feeInReplyM[1].replace(',', '.'))
-      : feeInReplyK
-        ? Number((Number(feeInReplyK[1].replace(',', '.')) / 1000).toFixed(2))
+    const allMInReply = [
+      ...result.reply.matchAll(/(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)/gi),
+    ];
+    const feeInReplyK =
+      !totalInReply && allMInReply.length === 0
+        ? result.reply.match(
+            /(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*k\b(?!\s*(?:a\s+week|per\s*[-]?\s*week|\/w|\/sem|semanais|por\s+semana))/i
+          )
         : null;
+    const parsedOfferM = totalInReply
+      ? Number(totalInReply[1].replace(',', '.'))
+      : allMInReply.length > 0
+        ? Number(allMInReply[allMInReply.length - 1][1].replace(',', '.'))
+        : feeInReplyK
+          ? Number((Number(feeInReplyK[1].replace(',', '.')) / 1000).toFixed(2))
+          : null;
 
     if (
       buyerClub &&
@@ -1995,12 +2003,110 @@ export function applyContactReply(
     }
   }
 
+  // Sync agent / foreign-player chat negotiation updates back into Active Bids (transferBids)
+  let syncedTransferBids = mutated.transferBids ?? [];
+  if (
+    (thread.category === 'agent' ||
+      (thread.category === 'player' && thread.clubId && thread.clubId !== state.userClubId)) &&
+    thread.clubId &&
+    result.reply
+  ) {
+    const sellerClub = mutated.clubs[thread.clubId];
+    const targetName = thread.contactName.replace(/\s*\(Agent\)$/i, '').trim().toLowerCase();
+    const targetPlayer = sellerClub?.players.find(
+      (p) =>
+        p.name.toLowerCase() === targetName ||
+        p.name.toLowerCase().includes(targetName) ||
+        targetName.includes(p.name.toLowerCase())
+    );
+    if (sellerClub && targetPlayer) {
+      const replyTxt = result.reply;
+      const splitMatch = replyTxt.match(
+        /(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)\s*(?:now|upfront|[àa]\s+vista|agora)[^.\n]{0,30}?(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)\s*(?:next\s+year|over\s+(?:(\d)|two|three|dois|tr[eê]s)\s+(?:years?|seasons?|anos?)|em\s+(?:(\d)|dois|tr[eê]s)\s+(?:anos?|parcelas?)|no\s+pr[oó]ximo\s+ano|later|deferred)/i
+      );
+      const totalM = replyTxt.match(
+        /(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)/i
+      );
+      const wageMatch = replyTxt.match(
+        /(?:£|€|\$|r\$)\s*(\d+)\s*k\s*(?:a\s+week|per\s*[-]?\s*week|\/w\b|\/sem|semanais|por\s+semana)/i
+      );
+      const hasAgree =
+        !rejectsDeal &&
+        !isConditionalOrCounter &&
+        /deal\s+(?:is\s+)?(?:done|agreed|sealed|accepted)|we\s+accept|accept\s+your\s+offer|agreed\s+to|we\s+have\s+a\s+deal|pleasure\s+doing\s+business|confirmation\s+button|make\s+(?:it|this)\s+official|fully\s+aligned|fechad[oa]|acordo\s+fechado|neg[oó]cio\s+fechado|aceitamos|temos\s+um\s+acordo|bot[aã]o\s+de\s+confirma[cç][aã]o/i.test(
+          replyTxt
+        );
+
+      let newUpfrontM: number | undefined;
+      let newInstM = 0;
+      let newInstYrs = 1;
+      if (splitMatch) {
+        newUpfrontM = Number(splitMatch[1].replace(',', '.'));
+        newInstM = Number(splitMatch[2].replace(',', '.'));
+        const yrDigit = splitMatch[3] || splitMatch[4];
+        newInstYrs = yrDigit
+          ? clamp(Number(yrDigit), 1, 3)
+          : /three|tr[eê]s/i.test(splitMatch[0])
+            ? 3
+            : /two|dois/i.test(splitMatch[0])
+              ? 2
+              : 1;
+      } else if (totalM) {
+        newUpfrontM = Number(totalM[1].replace(',', '.'));
+      }
+
+      const newWageK = wageMatch ? Number(wageMatch[1]) : undefined;
+      const existingIdx = syncedTransferBids.findIndex(
+        (b) =>
+          b.status !== 'completed' &&
+          (b.playerId === targetPlayer.id ||
+            b.playerName.toLowerCase() === targetPlayer.name.toLowerCase())
+      );
+
+      if (existingIdx !== -1 && (newUpfrontM !== undefined || hasAgree || newWageK !== undefined)) {
+        const prevBid = syncedTransferBids[existingIdx];
+        const upM = newUpfrontM !== undefined ? newUpfrontM : prevBid.counterUpfrontM ?? prevBid.offeredFeeM;
+        const instM = splitMatch ? newInstM : prevBid.counterInstallmentsM ?? prevBid.installmentsM ?? 0;
+        const instYrs = splitMatch ? newInstYrs : prevBid.counterInstallmentYears ?? prevBid.installmentYears ?? 2;
+        const totM = Number((upM + instM).toFixed(2));
+        const feeSummary =
+          instM > 0
+            ? `£${totM}M (£${upM}M upfront + £${Number((instM / instYrs).toFixed(2))}M/yr × ${instYrs}y)`
+            : `£${totM}M upfront`;
+        syncedTransferBids = syncedTransferBids.map((b, idx) =>
+          idx === existingIdx
+            ? {
+                ...b,
+                status: hasAgree ? ('accepted' as const) : ('countered' as const),
+                offeredFeeM: hasAgree ? upM : b.offeredFeeM,
+                installmentsM: hasAgree ? (instM > 0 ? instM : undefined) : b.installmentsM,
+                installmentYears: hasAgree ? (instM > 0 ? instYrs : undefined) : b.installmentYears,
+                counterFeeM: hasAgree ? undefined : totM,
+                counterUpfrontM: hasAgree ? undefined : upM,
+                counterInstallmentsM: hasAgree ? undefined : instM > 0 ? instM : undefined,
+                counterInstallmentYears: hasAgree ? undefined : instM > 0 ? instYrs : undefined,
+                demandedWageK: newWageK ?? b.demandedWageK,
+                sellerMessage: hasAgree
+                  ? `Terms agreed in chat with ${targetPlayer.name}'s camp: ${feeSummary}${
+                      newWageK ? `, £${newWageK}k/w` : ''
+                    }. Ready to confirm & sign!`
+                  : `Updated in chat with ${targetPlayer.name}'s camp: ${feeSummary}${
+                      newWageK ? `, est. £${newWageK}k/w` : ''
+                    }.`,
+              }
+            : b
+        );
+      }
+    }
+  }
+
   return {
     ...mutated,
     // Keep actionLog and actionsRemainingThisWeek unchanged for direct chats
     actionLog: state.actionLog,
     actionsRemainingThisWeek: state.actionsRemainingThisWeek,
     weekActionsResolved: state.weekActionsResolved,
+    transferBids: syncedTransferBids,
     incomingOffers: syncedIncomingOffers,
     scoutReports: nextScoutReports,
     threads: {
@@ -2291,6 +2397,10 @@ export function evaluateSeasonRetirements(
     let clubChanged = false;
     const updatedPlayers = club.players.map((p) => {
       if (p.age < 35 || p.retirementDecisionSeason === state.season) return p;
+      // Don't immediately retire a veteran who literally just signed and hasn't played a match yet!
+      if (p.traits?.includes('New Signing') && (p.appearances ?? 0) === 0) {
+        return { ...p, retirementDecisionSeason: state.season };
+      }
       clubChanged = true;
       changed = true;
       const prob = getRetirementProbability(p.age);
@@ -2335,7 +2445,7 @@ export function evaluateSeasonRetirements(
             ? `${p.name} (${club.name}, ${p.age}) anuncia que se aposenta ao fim da temporada`
             : `${p.name} (${club.name}, ${p.age}) announces end-of-season retirement`,
           body: isPt
-            ? `O veterano de ${p.rating} OVR confirmou que fará sua temporada de despedida pelo ${club.name}.`
+            ? `O veterano de ${p.age} anos confirmou que fará sua temporada de despedida pelo ${club.name}.`
             : `The ${p.rating}-rated veteran confirmed he will hang up his boots after completing the ${state.season} campaign with ${club.name}.`,
           category: 'drama',
         });
@@ -2437,7 +2547,15 @@ export function offerStaffRoleToRetiringPlayer(
   };
 }
 
-export function advanceToNextSeason(state: GameState): GameState {
+export function advanceToNextSeason(state: GameState, language: Language = 'en'): GameState {
+  const isPt = language === 'pt-BR';
+  const prevUserClub = state.clubs[state.userClubId];
+  const prevUserFin = computeClubFinances(
+    prevUserClub,
+    state.clubStaff ?? [],
+    state.leagues[prevUserClub.leagueId],
+    state
+  );
   // Clone clubs, age players, tick down contract years, retire veterans, and release expired contracts to Free Agents
   const nextClubs: Record<string, Club> = {};
   const newlyReleased: Player[] = [];
@@ -2492,9 +2610,24 @@ export function advanceToNextSeason(state: GameState): GameState {
         }
       }
 
+      const seasonSnapshot = {
+        season: state.season,
+        clubId: club.id,
+        clubName: club.name,
+        leagueShortName: state.leagues[club.leagueId]?.shortName,
+        appearances: p.appearances ?? 0,
+        goals: p.goals ?? 0,
+        assists: p.assists ?? 0,
+        avgRating:
+          (p.appearances ?? 0) > 0
+            ? Number(((p.ratingSum ?? 0) / (p.appearances ?? 1)).toFixed(2))
+            : undefined,
+      };
+
       const agedPlayer: Player = {
         ...p,
         age: nextAge,
+        careerHistory: [...(p.careerHistory ?? []), seasonSnapshot],
         rating: nextRating,
         contractYears: nextYears,
         nationality: p.nationality ?? country,
@@ -2564,6 +2697,11 @@ export function advanceToNextSeason(state: GameState): GameState {
   let userOutcomeMsg = `Finished #${userPrevRank} in ${userPrevLeague.name}.`;
   let userMovedNote = '';
 
+  let userPromotedTo: string | null = null;
+  let userRelegatedTo: string | null = null;
+  let userPrizeM = 0;
+  const userNewLedger: FinanceLedgerEntry[] = [];
+
   // Run Promotion & Relegation across all 9 Tier 1 <-> Tier 2 pairs
   const promoSummary: string[] = [];
   for (const lid of LEAGUE_ORDER) {
@@ -2581,20 +2719,38 @@ export function advanceToNextSeason(state: GameState): GameState {
 
     for (const c of relegated) {
       nextClubs[c.id].leagueId = t2.id;
-      nextClubs[c.id].boardExpectation = `Bounce straight back to ${t1.name}`;
+      nextClubs[c.id].boardExpectation = isPt
+        ? `Voltar imediatamente para a ${t1.name}`
+        : `Bounce straight back to ${t1.name}`;
       if (c.id === state.userClubId) {
-        userMovedNote = `RELEGATED to ${t2.name}`;
+        userRelegatedTo = t2.name;
+        userMovedNote = isPt ? `REBAIXADO para a ${t2.name}` : `RELEGATED to ${t2.name}`;
         nextClubs[c.id].boardConfidence = clamp(nextClubs[c.id].boardConfidence - 18, 25, 100);
       }
     }
     for (const c of promoted) {
       nextClubs[c.id].leagueId = t1.id;
       nextClubs[c.id].budgetM = Number((nextClubs[c.id].budgetM + 18).toFixed(1));
-      nextClubs[c.id].boardExpectation = `Survive in ${t1.name}`;
+      nextClubs[c.id].boardExpectation = isPt
+        ? `Permanecer na ${t1.name}`
+        : `Survive in ${t1.name}`;
       if (c.id === state.userClubId) {
-        userMovedNote = `PROMOTED to ${t1.name} (+£18M TV windfall!)`;
+        userPromotedTo = t1.name;
+        userMovedNote = isPt
+          ? `PROMOVIDO para a ${t1.name} (+£18M de cota de TV!)`
+          : `PROMOTED to ${t1.name} (+£18M TV windfall!)`;
         nextClubs[c.id].boardConfidence = clamp(nextClubs[c.id].boardConfidence + 20, 50, 100);
         nextClubs[c.id].morale = clamp(nextClubs[c.id].morale + 15, 50, 100);
+        userNewLedger.push({
+          id: `led_promo_${Date.now()}`,
+          season: nextSeasonLabel(state.season),
+          week: 1,
+          category: 'tv',
+          label: isPt
+            ? `Bônus de Acesso e Cota de TV (${t1.name})`
+            : `Promotion TV Rights Windfall (${t1.name})`,
+          amountM: 18,
+        });
       }
     }
 
@@ -2638,6 +2794,19 @@ export function advanceToNextSeason(state: GameState): GameState {
     const lg = state.leagues[club.leagueId];
     const prize = lg.tier === 1 ? Math.max(8, 30 - rank) : Math.max(4, 14 - rank);
     club.budgetM = Number((club.budgetM + prize).toFixed(1));
+    if (club.id === state.userClubId) {
+      userPrizeM = prize;
+      userNewLedger.push({
+        id: `led_prize_${Date.now()}`,
+        season: nextSeasonLabel(state.season),
+        week: 1,
+        category: 'prize',
+        label: isPt
+          ? `Premiação Final e Orçamento da Temporada (#${rank} em ${userPrevLeague.name})`
+          : `End-of-Season Prize & New Season Budget (#${rank} in ${userPrevLeague.name})`,
+        amountM: prize,
+      });
+    }
 
     // Pay due yearly transfer installments out of next season's budget
     if (club.transferInstallments && club.transferInstallments.length > 0) {
@@ -2759,6 +2928,78 @@ export function advanceToNextSeason(state: GameState): GameState {
         ]
       : [];
 
+  if (userInstallmentsPaidM > 0) {
+    userNewLedger.push({
+      id: `led_inst_${Date.now()}`,
+      season: nextSeason,
+      week: 1,
+      category: 'installment',
+      label: isPt
+        ? `Parcelas Anuais de Transferência Liquidadas`
+        : `Annual Transfer Installments Settled`,
+      amountM: -Number(userInstallmentsPaidM.toFixed(2)),
+    });
+  }
+
+  // Persist financial movements ledger on the user's club so Finances tab shows exact cash origins
+  nextClubs[state.userClubId] = {
+    ...nextClubs[state.userClubId],
+    financeLedger: [
+      ...userNewLedger,
+      ...(nextClubs[state.userClubId].financeLedger ?? []),
+    ].slice(0, 40),
+  };
+
+  const nextUserClub = nextClubs[state.userClubId];
+  const nextUserFin = computeClubFinances(nextUserClub, nextClubStaff, nextUserLeague, state);
+  const wageBudgetDiffK = nextUserFin.wageBudgetK - prevUserFin.wageBudgetK;
+
+  const boardSubject = userPromotedTo
+    ? isPt
+      ? `🎉 PARABÉNS PELO ACESSO! Bem-vindo à ${userPromotedTo} (${nextSeason})`
+      : `🎉 CONGRATULATIONS ON PROMOTION! Welcome to ${userPromotedTo} (${nextSeason})`
+    : userRelegatedTo
+      ? isPt
+        ? `Rebaixamento e Plano de Retorno — ${nextSeason}`
+        : `Relegation & Rebuild Plan — ${nextSeason}`
+      : isPt
+        ? `Balanço de ${state.season} e Orçamentos para ${nextSeason}`
+        : `${state.season} Review & ${nextSeason} Budgets`;
+
+  const boardBody = isPt
+    ? [
+        userPromotedTo
+          ? `Parabéns, ${state.managerName}! A diretoria e a torcida estão em festa com a campanha histórica (#${userPrevRank} na ${userPrevLeague.name}) e o acesso garantido para a ${userPromotedTo}!`
+          : userRelegatedTo
+            ? `Foi uma temporada dura (#${userPrevRank} na ${userPrevLeague.name}) que terminou com o rebaixamento para a ${userRelegatedTo}. Contamos com você para liderar a retomada.`
+            : `Encerramos a temporada ${state.season} em #${userPrevRank} na ${userPrevLeague.name}.`,
+        `Resumo Financeiro de Entrada:`,
+        `• Premiação final e aporte da temporada: +£${userPrizeM}M`,
+        userPromotedTo ? `• Cota de TV pelo acesso à elite: +£18M` : null,
+        userInstallmentsPaidM > 0 ? `• Parcelas anuais de transferências quitadas: -£${userInstallmentsPaidM}M` : null,
+        `• Novo caixa disponível para transferências: £${nextUserClub.budgetM}M`,
+        `• Novo teto salarial semanal: £${nextUserFin.wageBudgetK}k/sem (${wageBudgetDiffK >= 0 ? `+£${wageBudgetDiffK}k/sem` : `-£${Math.abs(wageBudgetDiffK)}k/sem`} em relação à temporada anterior).`,
+        `Meta da diretoria para ${nextSeason}: ${nextUserClub.boardExpectation}.`,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : [
+        userPromotedTo
+          ? `Congratulations, ${state.managerName}! The Board and supporters are thrilled with our historic campaign (#${userPrevRank} in ${userPrevLeague.name}) and promotion to ${userPromotedTo}!`
+          : userRelegatedTo
+            ? `A tough campaign (#${userPrevRank} in ${userPrevLeague.name}) ended in relegation to ${userRelegatedTo}. We need an immediate bounce-back.`
+            : `We finished ${state.season} in #${userPrevRank} in ${userPrevLeague.name}.`,
+        `Financial Breakdown:`,
+        `• End-of-season prize & budget allocation: +£${userPrizeM}M`,
+        userPromotedTo ? `• Top-flight promotion TV windfall: +£18M` : null,
+        userInstallmentsPaidM > 0 ? `• Annual transfer installments settled: -£${userInstallmentsPaidM}M` : null,
+        `• Updated transfer budget: £${nextUserClub.budgetM}M`,
+        `• Updated weekly wage budget: £${nextUserFin.wageBudgetK}k/w (${wageBudgetDiffK >= 0 ? `+£${wageBudgetDiffK}k/w` : `-£${Math.abs(wageBudgetDiffK)}k/w`} vs last season).`,
+        `Board target for ${nextSeason}: ${nextUserClub.boardExpectation}.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
   return {
     ...state,
     season: nextSeason,
@@ -2783,21 +3024,19 @@ export function advanceToNextSeason(state: GameState): GameState {
       ...state.news,
     ].slice(0, 60),
     inbox: [
-      ...retirementInbox,
-      ...contractDepartureInbox,
       {
         id: `msg_newseason_${Date.now()}`,
         week: 1,
-        sender: 'Board of Directors',
-        role: 'Club Ownership',
-        subject: `Season ${nextSeason} — ${userMovedNote || nextUserLeague.name}`,
-        body: `${userOutcomeMsg} ${userMovedNote ? `${userMovedNote}. ` : ''}Your updated transfer budget is £${nextClubs[state.userClubId].budgetM}M. New target: ${nextClubs[state.userClubId].boardExpectation}.`,
+        sender: isPt ? 'Diretoria do Clube' : 'Board of Directors',
+        role: isPt ? 'Presidência' : 'Club Ownership',
+        subject: boardSubject,
+        body: boardBody,
         read: false,
-        tone: (userMovedNote.includes('RELEGATED') ? 'warning' : 'positive') as
-          | 'warning'
-          | 'positive',
+        tone: (userRelegatedTo ? 'warning' : 'positive') as 'warning' | 'positive',
         threadId: 'board_chair',
       },
+      ...retirementInbox,
+      ...contractDepartureInbox,
       ...state.inbox,
     ].slice(0, 40),
     actionsRemainingThisWeek: state.maxActionsPerWeek,
@@ -3254,8 +3493,8 @@ export function completeTransferBid(
           ? `FECHADO! ${userClub.name} contrata ${signedPlayer.name} do ${seller.name} por £${totalFeeM}M`
           : `HERE WE GO! ${userClub.name} sign ${signedPlayer.name} from ${seller.name} for £${totalFeeM}M`,
         body: isPt
-          ? `Contrato de ${years} ${years === 1 ? 'ano' : 'anos'} (£${wageK}k/sem) assinado! ${signedPlayer.name} (${signedPlayer.rating} OVR) já está disponível.`
-          : `${years}-year deal (£${wageK}k/w) signed and sealed! ${signedPlayer.name} (${signedPlayer.rating} OVR) joins ${state.managerName}'s squad immediately.`,
+          ? `Contrato de ${years} ${years === 1 ? 'ano' : 'anos'} (£${wageK}k/sem) assinado! ${signedPlayer.name} já está disponível.`
+          : `${years}-year deal (£${wageK}k/w) signed and sealed! ${signedPlayer.name} joins ${state.managerName}'s squad immediately.`,
         category: 'transfer' as const,
       },
       ...state.news,
@@ -3817,8 +4056,8 @@ export function completeNegotiatedSale(
       ? `OFICIAL: ${userOrig.name} vende ${targetOrig.name} ao ${buyerOrig.name} por £${cleanFee}M`
       : `DONE DEAL: ${userOrig.name} sell ${targetOrig.name} to ${buyerOrig.name} for £${cleanFee}M`,
     body: isPt
-      ? `Transferência concluída! ${targetOrig.name} (${targetOrig.rating} OVR) se despediu do ${userOrig.name} e £${cleanFee}M entraram no caixa do clube.`
-      : `Transfer registered! ${targetOrig.name} (${targetOrig.rating} OVR) departs ${userOrig.name}, adding £${cleanFee}M to the transfer budget.`,
+      ? `Transferência concluída! ${targetOrig.name} se despediu do ${userOrig.name} e £${cleanFee}M entraram no caixa do clube.`
+      : `Transfer registered! ${targetOrig.name} departs ${userOrig.name}, adding £${cleanFee}M to the transfer budget.`,
     category: 'transfer',
   };
 
@@ -3872,7 +4111,8 @@ export function completeNegotiatedTransfer(
   installmentYears: number = 2,
   offeredYears?: number,
   offeredWageK?: number,
-  boardOverride: boolean = false
+  boardOverride: boolean = false,
+  chatAgreedWageK?: number
 ): {
   state: GameState;
   accepted: boolean;
@@ -3930,10 +4170,15 @@ export function completeNegotiatedTransfer(
         : prestige.difficulty === 'even'
           ? 1.1
           : 1.05;
-  const demandedWageK = Math.max(
+  const defaultDemandedWageK = Math.max(
     5,
     Math.round(Math.max(targetOrig.wageK, fairWeeklyWageK(targetOrig.rating, targetOrig.age)) * wageBump)
   );
+  // Honor the wage already agreed with the agent in chat so the player never moves the goalposts at the signing screen!
+  const demandedWageK =
+    chatAgreedWageK !== undefined && chatAgreedWageK >= 5
+      ? Math.min(defaultDemandedWageK, Math.round(chatAgreedWageK))
+      : defaultDemandedWageK;
   const contractYrs = clamp(Math.round(offeredYears ?? (targetOrig.age >= 33 ? 2 : 3)), 1, 5);
   const finalWageK = Math.max(5, Math.round(offeredWageK ?? demandedWageK));
 
@@ -4088,8 +4333,8 @@ export function completeNegotiatedTransfer(
       ? `FECHADO! ${userOrig.name} contrata ${targetOrig.name} do ${sellerOrig.name} por ${feeDesc}`
       : `HERE WE GO! ${userOrig.name} sign ${targetOrig.name} from ${sellerOrig.name} for ${feeDesc}`,
     body: isPt
-      ? `Contrato assinado e registrado (£${finalWageK}k/sem por ${contractYrs} ${contractYrs === 1 ? 'ano' : 'anos'})! ${targetOrig.name} (${targetOrig.rating} OVR) já chegou ao ${userOrig.stadium} e está disponível em Elenco e Táticas.`
-      : `Paperwork signed and sealed (£${finalWageK}k/w for ${contractYrs} ${contractYrs === 1 ? 'year' : 'years'})! ${targetOrig.name} (${targetOrig.rating} OVR) has arrived immediately at ${userOrig.stadium} and is available in Squad & Tactics.`,
+      ? `Contrato assinado e registrado (£${finalWageK}k/sem por ${contractYrs} ${contractYrs === 1 ? 'ano' : 'anos'})! ${targetOrig.name} já chegou ao ${userOrig.stadium} e está disponível em Elenco e Táticas.`
+      : `Paperwork signed and sealed (£${finalWageK}k/w for ${contractYrs} ${contractYrs === 1 ? 'year' : 'years'})! ${targetOrig.name} has arrived immediately at ${userOrig.stadium} and is available in Squad & Tactics.`,
     category: 'transfer',
   };
 
@@ -4435,8 +4680,8 @@ export function renewPlayerContract(
       ? `RENOVAÇÃO: ${player.name} assina novo contrato de ${years} ${years === 1 ? 'ano' : 'anos'} com o ${userClub.name}`
       : `NEW DEAL: ${player.name} signs ${years}-year contract extension with ${userClub.name}`,
     body: isPt
-      ? `O ${userClub.name} garantiu a permanência de ${player.name} (${player.rating} OVR) por £${Math.round(offeredWageK)}k/sem.`
-      : `${userClub.name} have tied down ${player.name} (${player.rating} OVR) on £${Math.round(offeredWageK)}k/w.`,
+      ? `O ${userClub.name} garantiu a permanência de ${player.name} por £${Math.round(offeredWageK)}k/sem.`
+      : `${userClub.name} have tied down ${player.name} on £${Math.round(offeredWageK)}k/w.`,
     category: 'transfer',
   };
 
@@ -4594,8 +4839,8 @@ export function signFreeAgent(
       ? `FECHADO! ${userClub.name} contrata o agente livre ${signedPlayer.name} (${years} ${years === 1 ? 'ano' : 'anos'})`
       : `HERE WE GO! ${userClub.name} beat ${comp.suitors} rivals to sign free agent ${signedPlayer.name}`,
     body: isPt
-      ? `${signedPlayer.name} (${signedPlayer.rating} OVR, ${signedPlayer.nationality ?? ''}) assinou por £${signedPlayer.wageK}k/sem${bonus > 0 ? ` com £${bonus}M de luvas` : ' sem custo de transferência'}.`
-      : `${signedPlayer.name} (${signedPlayer.rating} OVR, ${signedPlayer.nationality ?? ''}) joins on a ${years}-year deal at £${signedPlayer.wageK}k/w${bonus > 0 ? ` (£${bonus}M signing bonus)` : ' on a free transfer'}.`,
+      ? `${signedPlayer.name}${signedPlayer.nationality ? ` (${signedPlayer.nationality})` : ''} assinou por £${signedPlayer.wageK}k/sem${bonus > 0 ? ` com £${bonus}M de luvas` : ' sem custo de transferência'}.`
+      : `${signedPlayer.name}${signedPlayer.nationality ? ` (${signedPlayer.nationality})` : ''} joins on a ${years}-year deal at £${signedPlayer.wageK}k/w${bonus > 0 ? ` (£${bonus}M signing bonus)` : ' on a free transfer'}.`,
     category: 'transfer',
   };
 
@@ -4686,8 +4931,8 @@ export function promoteYouthProspect(
     week: state.week,
     outlet: league?.mediaOutlets[0] ?? 'Sky Sports',
     headline: isPt
-      ? `CRIA DA BASE: ${userClub.name} promove ${proPlayer.name} (${proPlayer.age} anos, ${proPlayer.rating} OVR) ao elenco profissional!`
-      : `ACADEMY GRADUATE: ${userClub.name} promote ${proPlayer.age}-year-old ${proPlayer.name} (${proPlayer.rating} OVR) to the first team!`,
+      ? `CRIA DA BASE: ${userClub.name} promove ${proPlayer.name} (${proPlayer.age} anos) ao elenco profissional!`
+      : `ACADEMY GRADUATE: ${userClub.name} promote ${proPlayer.age}-year-old ${proPlayer.name} to the first team!`,
     body: isPt
       ? `O jovem assinou contrato profissional de ${years} ${years === 1 ? 'ano' : 'anos'} (£${wageK}k/sem) e já pode ser relacionado por ${state.managerName}.`
       : `The teenager signed a ${years}-year pro deal (£${wageK}k/w) and is immediately available for ${state.managerName}'s matchday squad.`,
@@ -4743,6 +4988,12 @@ export interface LiveMatchSession {
   liveAwayTactics: Tactics;
   /** Real-time in-match stamina (0-100) for every player in the match */
   playerStamina: Record<string, number>;
+  /** Active half (1 or 2), variable stoppage time per half, and whistle marker */
+  half: 1 | 2;
+  htAddedTime: number;
+  ftAddedTime: number;
+  addedMinute: number;
+  whistle?: 'ht' | 'ft';
 }
 
 export function startLiveMatchSession(
@@ -4806,6 +5057,10 @@ export function startLiveMatchSession(
           playerStamina: Object.fromEntries(
             [...home.players, ...away.players].map((p) => [p.id, clamp(p.fitness, 40, 100)])
           ),
+          half: 1,
+          htAddedTime: 0,
+          ftAddedTime: 0,
+          addedMinute: 0,
         };
       }
     }
@@ -4867,6 +5122,10 @@ export function startLiveMatchSession(
     playerStamina: Object.fromEntries(
       [...home.players, ...away.players].map((p) => [p.id, clamp(p.fitness, 40, 100)])
     ),
+    half: 1,
+    htAddedTime: 0,
+    ftAddedTime: 0,
+    addedMinute: 0,
   };
 }
 
@@ -4901,15 +5160,87 @@ export function applyLiveSessionSub(
   };
 }
 
+function computeStoppageMinutes(session: LiveMatchSession, half: 1 | 2): number {
+  const halfEvents = session.events.filter((e) =>
+    half === 1 ? e.minute <= 45 : e.minute > 45
+  );
+  const goals = halfEvents.filter((e) => e.type === 'goal').length;
+  const reds = halfEvents.filter((e) => e.type === 'red').length;
+  const injuries = halfEvents.filter((e) => e.type === 'injury').length;
+  const yellows = halfEvents.filter((e) => e.type === 'yellow').length;
+  const subs = halfEvents.filter((e) => e.type === 'tactical').length;
+
+  const base = half === 1 ? 1 : 2;
+  const raw =
+    base +
+    goals * 0.55 +
+    (reds + injuries) * 1.15 +
+    subs * 0.5 +
+    yellows * 0.25 +
+    (Math.random() < 0.45 ? 1 : 0);
+  return half === 1 ? clamp(Math.round(raw), 1, 6) : clamp(Math.round(raw), 2, 8);
+}
+
+export function startSecondHalfSession(session: LiveMatchSession): LiveMatchSession {
+  return {
+    ...session,
+    half: 2,
+    minute: 45,
+    addedMinute: 0,
+    whistle: undefined,
+  };
+}
+
 export function stepLiveMatchMinute(
   session: LiveMatchSession,
   state: GameState
 ): LiveMatchSession {
-  if (session.minute >= 90) return session;
-  const nextMin = session.minute + 1;
+  if (session.whistle === 'ft' || session.whistle === 'ht') return session;
+
+  const half: 1 | 2 = session.half ?? (session.minute > 45 ? 2 : 1);
+  let htAddedTime = session.htAddedTime ?? 0;
+  let ftAddedTime = session.ftAddedTime ?? 0;
+  let nextMin = session.minute;
+  let nextAdded = session.addedMinute ?? 0;
+
+  if (half === 1 && session.minute === 45) {
+    if (htAddedTime <= 0) htAddedTime = computeStoppageMinutes(session, 1);
+    if (nextAdded >= htAddedTime) {
+      return { ...session, half: 1, htAddedTime, whistle: 'ht' };
+    }
+    nextMin = 45;
+    nextAdded = nextAdded + 1;
+  } else if (half === 2 && session.minute === 90) {
+    if (ftAddedTime <= 0) ftAddedTime = computeStoppageMinutes(session, 2);
+    if (nextAdded >= ftAddedTime) {
+      return { ...session, half: 2, ftAddedTime, whistle: 'ft' };
+    }
+    nextMin = 90;
+    nextAdded = nextAdded + 1;
+  } else {
+    nextMin = session.minute + 1;
+    nextAdded = 0;
+    if (half === 1 && nextMin === 45 && htAddedTime <= 0) {
+      htAddedTime = computeStoppageMinutes(session, 1);
+    }
+    if (half === 2 && nextMin === 90 && ftAddedTime <= 0) {
+      ftAddedTime = computeStoppageMinutes(session, 2);
+    }
+  }
+
+  const eventAddedMin = nextAdded > 0 ? nextAdded : undefined;
   const home = state.clubs[session.homeClubId];
   const away = state.clubs[session.awayClubId];
-  if (!home || !away) return { ...session, minute: nextMin };
+  if (!home || !away) {
+    return {
+      ...session,
+      half,
+      minute: nextMin,
+      addedMinute: nextAdded,
+      htAddedTime,
+      ftAddedTime,
+    };
+  }
 
   // Drain live in-match stamina for every player currently on the pitch
   const nextStamina: Record<string, number> = { ...(session.playerStamina ?? {}) };
@@ -5003,9 +5334,11 @@ export function stepLiveMatchMinute(
     scorers.push({ clubId: home.id, playerId: scorer.id, assistId: assister?.id });
     events.push({
       minute: nextMin,
+      addedMinute: eventAddedMin,
       type: 'goal',
       clubId: home.id,
       playerName: scorer.name,
+      assistName: assister?.name,
       description: assister
         ? `${scorer.name} finishes clinically after a sharp pass from ${assister.name}! (${home.shortName} ${homeGoals}-${awayGoals} ${away.shortName})`
         : `${scorer.name} fires home for ${home.name}! (${home.shortName} ${homeGoals}-${awayGoals} ${away.shortName})`,
@@ -5017,9 +5350,11 @@ export function stepLiveMatchMinute(
     scorers.push({ clubId: away.id, playerId: scorer.id, assistId: assister?.id });
     events.push({
       minute: nextMin,
+      addedMinute: eventAddedMin,
       type: 'goal',
       clubId: away.id,
       playerName: scorer.name,
+      assistName: assister?.name,
       description: assister
         ? `${scorer.name} silences the crowd, set up by ${assister.name}! (${home.shortName} ${homeGoals}-${awayGoals} ${away.shortName})`
         : `${scorer.name} strikes for ${away.name}! (${home.shortName} ${homeGoals}-${awayGoals} ${away.shortName})`,
@@ -5036,6 +5371,7 @@ export function stepLiveMatchMinute(
     if (shooter && gk) {
       events.push({
         minute: nextMin,
+        addedMinute: eventAddedMin,
         type: 'chance',
         clubId: attClub.id,
         description: `${shooter.name} (${attClub.shortName}) tests ${gk.name} with a fierce drive—superb fingertip save!`,
@@ -5133,7 +5469,11 @@ export function stepLiveMatchMinute(
 
   return {
     ...session,
+    half,
     minute: nextMin,
+    addedMinute: nextAdded,
+    htAddedTime,
+    ftAddedTime,
     homeGoals,
     awayGoals,
     events,

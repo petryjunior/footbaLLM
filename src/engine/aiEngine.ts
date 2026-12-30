@@ -8,6 +8,7 @@ import {
 } from '../types/game';
 import { computeTransferPrestigeGap, getClubRank } from './simulation';
 import { computeClubFinances } from './finances';
+import { fairWeeklyWageK } from '../data/freeAgents';
 
 function langBlock(lang?: Language): string {
   if (lang !== 'pt-BR') return '';
@@ -103,10 +104,11 @@ JSON SCHEMA (return ONLY valid JSON, no markdown fences):
 
 BALANCING RULES:
 - Whenever the player speaks ill of, mocks, or praises another manager, club, or player publicly, ALWAYS include a "relationshipChanges" entry so their relationship score and memory are updated!
-- MEDIA FAMILIARITY & PERSONA CONTINUITY: Check MANAGER'S ESTABLISHED PUBLIC PERSONA (past directives & press quotes). If the manager has already shown an eccentric, humorous, deadpan, or fiery style in previous weeks, journalists, players, and fans are ALREADY USED TO IT! Do NOT react with shock, surprise, or call it "unexpected/bizarre/unusual" every week — instead treat it as their well-known trademark style (e.g. "in classic fashion...", "true to form...", "as reporters have come to expect...").
+- MEDIA FAMILIARITY & PERSONA CONTINUITY: Check MANAGER'S ESTABLISHED PUBLIC PERSONA (past directives & press quotes). If the manager has already shown an eccentric, humorous, deadpan, or fiery style in previous weeks, journalists, players, and fans are ALREADY USED TO IT! Do NOT react with shock, surprise, or call it "unexpected/bizarre/unusual" every week — instead treat it naturally as part of their established personality. Vary your prose and opening sentences every week; NEVER start narratives with repetitive cliché openers like "True to form" or "In classic fashion", and NEVER mix English idioms into Portuguese text.
 - Keep matchModifiers deltas between -5 and +5 (typical strong effect is +2 or -2; huge tactical/psychological swing is +3 or -3). Duration 1 to 3 weeks.
 - Keep teamMoraleDelta / boardConfidenceDelta / fanSupportDelta between -18 and +18.
 - Only include a transfer in "transfers" if the club can realistically afford it within budgetM and the selling club/player would plausibly agree. Otherwise narrate negotiations/counter-offers in inboxMessages.
+- REALISTIC SPORTS JOURNALISM: In newsHeadlines, news bodies, and media quotes, NEVER mention game mechanics or numeric attributes (no "OVR", "+2 OVR", "ATK/MID/DEF", "morale +5", etc.) — write naturally like real football journalists.
 - Keep responses tight, punchy, and fun.`;
 
 function buildUserPrompt(state: GameState, directives: string[]): string {
@@ -494,7 +496,7 @@ RULES:
    - Single-chat morale shifts should usually be 0 to +4 (or negative if you say something insensitive, micromanage, or over-talk).
    - If the manager has already messaged this person 2+ times this week (see MESSAGES THIS WEEK), get noticeably impatient, skeptical, or annoyed at micromanagement ("Boss, we've already talked about this—let's do our talking on the pitch!").
    - Rival manager mind games -> can rattle them (small -1 or -2 matchModifier) OR backfire and fire them up.
-   - Negotiating with an agent or rival manager -> push back on lowball offers, counter-offer realistically, and ALWAYS discuss BOTH the transfer fee/installments AND personal terms (weekly wage & contract length) when representing a player. CRITICAL: When the user is trying to BUY a player, NEVER populate "effects.transfers" with type "sign" — leave "effects.transfers" as []! Even when both sides agree on fee and wages, simply confirm the final agreement clearly in your reply so the manager can review and sign the contract in the UI. (Only populate "effects.transfers" with type "sell" when you are a rival club's manager unconditionally finalizing the purchase of one of the user's transfer-listed players.)
+   - Negotiating with an agent or rival manager -> push back on lowball offers, counter-offer realistically, and ALWAYS discuss BOTH the transfer fee/installments AND personal terms (weekly wage & contract length) when representing a player. CRITICAL: NEVER set "effects.budgetDeltaM" (ALWAYS leave it 0!), NEVER populate "effects.transfers" (ALWAYS leave it []!), and NEVER emit a "transfer" headline claiming a signing is completed! Money and transfers ONLY happen when the manager clicks the confirmation popup button in the UI. When both sides agree on fee and terms, simply confirm the numbers clearly in your reply and tell the manager to click the confirmation button at the top of the chat to sign the official paperwork.
    - Talking to Chief Scout -> recommend real players from the scouting database or provide an opposition tactical dossier.
    - Talking to Board -> realistically grant/deny extra funds or adjust boardConfidenceDelta.
 4. Return ONLY valid JSON matching this schema (no markdown fences):
@@ -591,6 +593,13 @@ function buildChatUserPrompt(
     const p = club?.players.find((pl) => pl.name.toLowerCase().includes(targetName.toLowerCase()));
     if (p) {
       contactContext += `\nPLAYER PROFILE: ${p.name} | ${p.position} | Age ${p.age} | OVR ${p.rating} | Value £${p.valueM}M | Wage £${p.wageK}k/w | Morale ${p.morale} | Form ${p.form.toFixed(1)} | ${p.isStarter ? 'Starter' : 'Sub'} | Goals ${p.goals}, Assists ${p.assists}`;
+      if (p.retiringAtSeasonEnd) {
+        contactContext += `\nRETIREMENT ANNOUNCED: ${p.name} ALREADY officially announced he is retiring at the end of the ${state.season} season (he already sent the manager a formal letter about it!). Do NOT say "I haven't decided yet" — acknowledge your announced retirement honestly!${
+          p.promisedStaffRole
+            ? ` You have also already agreed to join the coaching staff as ${p.promisedStaffRole} after retiring.`
+            : ` You are open to discussing a future coaching staff role at the club.`
+        }`;
+      }
       if (club && club.id !== userClub.id) {
         const sellerLg = state.leagues[club.leagueId];
         const prestige = computeTransferPrestigeGap(
@@ -608,7 +617,10 @@ function buildChatUserPrompt(
               : prestige.difficulty === 'even'
                 ? 1.1
                 : 1.05;
-        const expectedWageK = Math.max(5, Math.round(p.wageK * wageBump));
+        const expectedWageK = Math.max(
+          5,
+          Math.round(Math.max(p.wageK, fairWeeklyWageK(p.rating, p.age)) * wageBump)
+        );
         contactContext += `\nPERSONAL TERMS & WAGES: ${p.name} currently earns £${p.wageK}k/w. Expected weekly wage at ${userClub.name}: ~£${expectedWageK}k/w (3-year contract). As ${p.name}'s agent/camp, you MUST actively negotiate personal terms (weekly wage & contract length) in addition to the transfer fee/installments — do not ignore wages!`;
         if (prestige.difficulty === 'very_hard' || prestige.difficulty === 'hard') {
           const expectedFee = Number((p.valueM * prestige.prestigeMult).toFixed(1));
@@ -1102,7 +1114,7 @@ Adjudicate how the press, fans, dressing room, and board react to the manager's 
 
 RULES:
 - Keep mechanical impacts realistic and modest (morale/fans/board deltas between -6 and +5; optional 1-week matchModifier between -2 and +2 if the manager made a bold promise or provoked rivals).
-- MEDIA FAMILIARITY & PERSONA CONTINUITY: Check PAST PRESS QUOTES below. If the manager has already given eccentric, playful, deadpan, or fiery answers in earlier press conferences, journalists are ALREADY USED TO IT! Do NOT act shocked, stunned, or call the behavior "surprising/unexpected/bizarre" again. Instead, react with seasoned familiarity (e.g. "in trademark style", "journalists smiled knowingly at another classic quip", "as reporters have grown accustomed to...").
+- MEDIA FAMILIARITY & PERSONA CONTINUITY: Check PAST PRESS QUOTES below. If the manager has already given eccentric, playful, deadpan, or fiery answers in earlier press conferences, journalists are ALREADY USED TO IT! Do NOT act shocked, stunned, or call the behavior "surprising/unexpected/bizarre" again. Instead, react with seasoned familiarity using fresh, varied phrasing every week (never repeat stock openers like "True to form" or "In trademark style", and never mix English idioms into Portuguese).
 - Return ONLY valid JSON (no markdown fences):
 {
   "narrative": "2-3 punchy sentences describing how journalists, fans, and players reacted to your quote.",

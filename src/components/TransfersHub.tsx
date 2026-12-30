@@ -1,10 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Club, GameState, Language, LeagueId, Player, Position, TransferBid } from '../types/game';
 import { ClubBadge } from './ClubBadge';
-import { usePersonProfile } from './PersonProfileModal';
+import { LinkedEntityText, usePersonProfile } from './PersonProfileModal';
 import { WageBudgetGate } from './WageBudgetGate';
 import { computeTransferPrestigeGap } from '../engine/simulation';
 import { computeClubFinances } from '../engine/finances';
+import { formatMatchweekDate } from '../utils/dates';
 import { getPlayerPersonality } from '../data/personalities';
 import { ALL_COUNTRIES, fairWeeklyWageK, getFreeAgentCompetition } from '../data/freeAgents';
 import { t, translateArchetype } from '../i18n';
@@ -65,6 +66,8 @@ interface TransfersHubProps {
     wageK: number,
     pitch: string
   ) => { approved: boolean; chancePct: number; message: string };
+  initialFreeAgentId?: string | null;
+  onConsumeInitialFreeAgent?: () => void;
 }
 
 type TransferSubTab = 'market' | 'scout_reports' | 'free_agents' | 'bids' | 'sell' | 'offers' | 'history';
@@ -80,6 +83,8 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
   onNegotiateAgent,
   onSignFreeAgent,
   onAppealBoardWage,
+  initialFreeAgentId,
+  onConsumeInitialFreeAgent,
 }) => {
   const [askInputs, setAskInputs] = useState<Record<string, number>>({});
   const [counterInputs, setCounterInputs] = useState<Record<string, number>>({});
@@ -95,7 +100,8 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
   const [faBoardBlocked, setFaBoardBlocked] = useState(false);
   const [faAppealTried, setFaAppealTried] = useState(false);
   const isPt = language === 'pt-BR';
-  const { openPlayerProfile, openPlayerByName, openManagerProfile } = usePersonProfile();
+  const { openPlayerProfile, openPlayerByName, openManagerProfile, openClubProfile, openClubByName } =
+    usePersonProfile();
   const [subTab, setSubTab] = useState<TransferSubTab>('market');
   const [search, setSearch] = useState('');
   const [posFilter, setPosFilter] = useState<'ALL' | Position>('ALL');
@@ -300,6 +306,16 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
     setFaBoardBlocked(false);
     setFaAppealTried(false);
   };
+
+  useEffect(() => {
+    if (!initialFreeAgentId) return;
+    const target = (state.freeAgents ?? []).find((fa) => fa.id === initialFreeAgentId);
+    setSubTab('free_agents');
+    if (target) {
+      openFaModal(target);
+    }
+    onConsumeInitialFreeAgent?.();
+  }, [initialFreeAgentId]);
 
   const handleSubmitFa = (boardOverride = false) => {
     if (!faTarget) return;
@@ -699,13 +715,19 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                       </div>
                     </td>
                     <td className="px-3 py-2.5">
-                      <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openClubProfile(club)}
+                        className="flex items-center gap-2 text-left group cursor-pointer"
+                      >
                         <ClubBadge club={club} size="xs" />
-                        <span className="text-slate-300 truncate max-w-[140px]">{club.name}</span>
+                        <span className="text-slate-300 group-hover:text-sky-300 group-hover:underline truncate max-w-[140px]">
+                          {club.name}
+                        </span>
                         <span className="text-[10px] text-slate-500">
                           {state.leagues[club.leagueId]?.shortName}
                         </span>
-                      </div>
+                      </button>
                     </td>
                     <td className="px-2.5 py-2.5 text-center font-mono font-bold text-slate-300">
                       {player.position}
@@ -916,7 +938,13 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                         {buyer && <ClubBadge club={buyer} size="xs" />}
                         <div className="min-w-0">
                           <div className="font-bold text-slate-100">
-                            {o.fromClubName}{' '}
+                            <button
+                              type="button"
+                              onClick={() => (buyer ? openClubProfile(buyer) : openClubByName(o.fromClubName))}
+                              className="text-slate-100 hover:text-sky-300 hover:underline cursor-pointer"
+                            >
+                              {o.fromClubName}
+                            </button>{' '}
                             <span className="text-slate-400 font-normal">
                               {isPt ? 'ofereceu' : 'offered'}
                             </span>{' '}
@@ -924,25 +952,57 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                             <span className="text-slate-400 font-normal">
                               {isPt ? 'por' : 'for'}
                             </span>{' '}
-                            <span className="text-slate-100">{o.playerName}</span>{' '}
+                            <button
+                              type="button"
+                              onClick={() => openPlayerByName(o.playerName)}
+                              className="text-slate-100 hover:text-emerald-300 hover:underline cursor-pointer"
+                            >
+                              {o.playerName}
+                            </button>{' '}
                             <span className="text-[11px] font-mono text-slate-400">
                               ({o.position}, {o.rating} OVR)
                             </span>
                           </div>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         <button
                           onClick={() => setOfferFeedback(onRespondOffer(o.id, 'accept'))}
                           className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] cursor-pointer"
                         >
                           {isPt ? `Aceitar (£${o.offerM}M)` : `Accept (£${o.offerM}M)`}
                         </button>
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            min={0.5}
+                            step={0.5}
+                            value={counterInputs[o.id] ?? Number((o.offerM * 1.15).toFixed(1))}
+                            onChange={(e) =>
+                              setCounterInputs((prev) => ({
+                                ...prev,
+                                [o.id]: Math.max(0.5, Number(e.target.value)),
+                              }))
+                            }
+                            className="w-16 px-2 py-1 rounded-lg bg-slate-900 border border-slate-700 text-[11px] font-mono text-slate-100"
+                          />
+                          <button
+                            onClick={() => {
+                              const cVal =
+                                counterInputs[o.id] ?? Number((o.offerM * 1.15).toFixed(1));
+                              setOfferFeedback(onRespondOffer(o.id, 'counter', cVal));
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 font-semibold text-[11px] cursor-pointer"
+                          >
+                            {isPt ? 'Contraproposta' : 'Counter'}
+                          </button>
+                        </div>
                         <button
                           onClick={() => onOpenManagerChat(o.fromClubId)}
-                          className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-300 font-semibold text-[11px] cursor-pointer"
+                          className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/40 text-indigo-300 font-semibold text-[11px] inline-flex items-center gap-1 cursor-pointer"
                         >
-                          {isPt ? 'Negociar' : 'Chat'}
+                          <MessageSquare className="w-3 h-3" />
+                          {isPt ? 'Negociar com Técnico' : 'Negotiate with manager'}
                         </button>
                         <button
                           onClick={() => setOfferFeedback(onRespondOffer(o.id, 'decline'))}
@@ -970,8 +1030,69 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                 : 'No outgoing transfer bids yet. Browse the Scout & Market tab to submit an official bid!'}
             </div>
           ) : (
-            bids.map((b) => {
-              const seller = state.clubs[b.fromClubId];
+            bids.map((rawBid) => {
+              const seller = state.clubs[rawBid.fromClubId];
+              // Overlay any newer terms negotiated in this player's agent chat so Active Bids is always live!
+              const agentThread =
+                rawBid.status !== 'completed'
+                  ? state.threads?.[`agt_${rawBid.playerId}`] ??
+                    Object.values(state.threads ?? {}).find(
+                      (th) =>
+                        th.category === 'agent' &&
+                        th.contactName.toLowerCase().includes(rawBid.playerName.toLowerCase())
+                    )
+                  : undefined;
+              let b = rawBid;
+              if (agentThread && agentThread.messages.length > 0 && rawBid.status !== 'completed') {
+                let cUp: number | undefined;
+                let cInst = 0;
+                let cYrs = 1;
+                let cWage: number | undefined;
+                for (let i = agentThread.messages.length - 1; i >= 0; i--) {
+                  const txt = agentThread.messages[i].text;
+                  if (cWage === undefined) {
+                    const wm = txt.match(
+                      /(?:£|€|\$|r\$)\s*(\d+)\s*k\s*(?:a\s+week|per\s*[-]?\s*week|\/w\b|\/sem|semanais|por\s+semana)/i
+                    );
+                    if (wm) cWage = Number(wm[1]);
+                  }
+                  if (cUp === undefined) {
+                    const sm = txt.match(
+                      /(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)\s*(?:now|upfront|[àa]\s+vista|agora)[^.\n]{0,30}?(?:£|€|\$|r\$)?\s*(\d+(?:[.,]\d+)?)\s*(?:m\b|milh[oõ]es|million)\s*(?:next\s+year|over\s+(?:(\d)|two|three|dois|tr[eê]s)\s+(?:years?|seasons?|anos?)|em\s+(?:(\d)|dois|tr[eê]s)\s+(?:anos?|parcelas?)|no\s+pr[oó]ximo\s+ano|later|deferred)/i
+                    );
+                    if (sm) {
+                      cUp = Number(sm[1].replace(',', '.'));
+                      cInst = Number(sm[2].replace(',', '.'));
+                      const d = sm[3] || sm[4];
+                      cYrs = d
+                        ? Math.max(1, Math.min(3, Number(d)))
+                        : /three|tr[eê]s/i.test(sm[0])
+                          ? 3
+                          : /two|dois/i.test(sm[0])
+                            ? 2
+                            : 1;
+                    }
+                  }
+                }
+                if (cUp !== undefined) {
+                  const tot = Number((cUp + cInst).toFixed(2));
+                  const sumTxt =
+                    cInst > 0
+                      ? `£${tot}M (£${cUp}M upfront + £${Number((cInst / cYrs).toFixed(2))}M/yr × ${cYrs}y)`
+                      : `£${tot}M upfront`;
+                  b = {
+                    ...rawBid,
+                    counterFeeM: tot,
+                    counterUpfrontM: cUp,
+                    counterInstallmentsM: cInst > 0 ? cInst : undefined,
+                    counterInstallmentYears: cInst > 0 ? cYrs : undefined,
+                    demandedWageK: cWage ?? rawBid.demandedWageK,
+                    sellerMessage: isPt
+                      ? `Atualizado via chat com o agente de ${rawBid.playerName}: ${sumTxt}${cWage ? `, £${cWage}k/sem` : ''}.`
+                      : `Updated via chat with ${rawBid.playerName}'s agent: ${sumTxt}${cWage ? `, £${cWage}k/w` : ''}.`,
+                  };
+                }
+              }
               return (
                 <div
                   key={b.id}
@@ -980,7 +1101,17 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                   <div className="space-y-1 max-w-2xl">
                     <div className="flex items-center gap-2 flex-wrap">
                       {seller && <ClubBadge club={seller} size="xs" />}
-                      <span className="font-bold text-sm text-slate-100">{b.playerName}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const liveP = seller?.players.find((pl) => pl.id === b.playerId);
+                          if (liveP && seller) openPlayerProfile(liveP, seller);
+                          else openPlayerByName(b.playerName);
+                        }}
+                        className="font-bold text-sm text-slate-100 hover:text-emerald-300 hover:underline cursor-pointer text-left"
+                      >
+                        {b.playerName}
+                      </button>
                       <span className="text-xs font-mono text-emerald-400">
                         {b.position} • {b.rating} OVR • {b.age}y
                       </span>
@@ -996,7 +1127,9 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                         {b.status}
                       </span>
                     </div>
-                    <p className="text-xs text-slate-300">{b.sellerMessage}</p>
+                    <p className="text-xs text-slate-300">
+                      <LinkedEntityText text={b.sellerMessage} />
+                    </p>
                     {(b.status === 'countered' || b.status === 'accepted') && (() => {
                       const isC = b.status === 'countered';
                       const up = isC ? b.counterUpfrontM ?? b.counterFeeM ?? 0 : b.offeredFeeM;
@@ -1208,9 +1341,21 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                     <div className="space-y-1 max-w-2xl">
                       <div className="flex items-center gap-2 flex-wrap">
                         {buyer && <ClubBadge club={buyer} size="xs" />}
-                        <span className="font-bold text-sm text-slate-100">{o.fromClubName}</span>
+                        <button
+                          type="button"
+                          onClick={() => (buyer ? openClubProfile(buyer) : openClubByName(o.fromClubName))}
+                          className="font-bold text-sm text-slate-100 hover:text-sky-300 hover:underline cursor-pointer text-left"
+                        >
+                          {o.fromClubName}
+                        </button>
                         <span className="text-xs text-slate-500">→</span>
-                        <span className="font-bold text-sm text-slate-100">{o.playerName}</span>
+                        <button
+                          type="button"
+                          onClick={() => openPlayerByName(o.playerName)}
+                          className="font-bold text-sm text-slate-100 hover:text-emerald-300 hover:underline cursor-pointer text-left"
+                        >
+                          {o.playerName}
+                        </button>
                         <span className="text-xs font-mono text-emerald-400">
                           {o.position} • {o.rating} OVR • {o.age}y
                         </span>
@@ -1468,7 +1613,13 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                             {item.club && <ClubBadge club={item.club} size="xs" />}
                             <div className="min-w-0">
                               <div className="font-bold text-slate-100 flex items-center gap-1.5">
-                                <span className="truncate max-w-[160px]">{item.clubName}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => (item.club ? openClubProfile(item.club) : openClubByName(item.clubName))}
+                                  className="truncate max-w-[160px] hover:text-sky-300 hover:underline cursor-pointer text-left"
+                                >
+                                  {item.clubName}
+                                </button>
                                 {mcLeague && (
                                   <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-400 shrink-0">
                                     {mcLeague.shortName}
@@ -1551,6 +1702,15 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                           <span className="text-[10px] font-mono text-slate-500">
                             {isPt ? `R${tr.week}` : `W${tr.week}`}
                           </span>
+                          <span className="text-[9px] font-mono text-slate-500 text-center leading-tight">
+                            {tr.date ??
+                              formatMatchweekDate(
+                                tr.season ?? state.season,
+                                tr.week,
+                                language,
+                                state.maxWeeks
+                              )}
+                          </span>
                         </div>
 
                         <div>
@@ -1584,15 +1744,29 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
                               FA
                             </span>
                           )}
-                          <span
-                            className={`truncate max-w-[140px] ${
-                              tr.fromClubId === userClub.id
-                                ? 'text-rose-300 font-bold'
-                                : 'text-slate-300'
-                            }`}
-                          >
-                            {tr.fromClubName}
-                          </span>
+                          {tr.fromClub ? (
+                            <button
+                              type="button"
+                              onClick={() => openClubProfile(tr.fromClub!)}
+                              className={`truncate max-w-[140px] hover:underline cursor-pointer text-left ${
+                                tr.fromClubId === userClub.id
+                                  ? 'text-rose-300 font-bold'
+                                  : 'text-slate-300 hover:text-sky-300'
+                              }`}
+                            >
+                              {tr.fromClubName}
+                            </button>
+                          ) : (
+                            <span
+                              className={`truncate max-w-[140px] ${
+                                tr.fromClubId === userClub.id
+                                  ? 'text-rose-300 font-bold'
+                                  : 'text-slate-300'
+                              }`}
+                            >
+                              {tr.fromClubName}
+                            </span>
+                          )}
                           {fromLeague && (
                             <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-500 shrink-0">
                               {fromLeague.shortName}
@@ -1604,15 +1778,29 @@ export const TransfersHub: React.FC<TransfersHubProps> = ({
 
                         <div className="flex items-center gap-1.5 min-w-0">
                           {tr.toClub && <ClubBadge club={tr.toClub} size="xs" />}
-                          <span
-                            className={`truncate max-w-[140px] ${
-                              tr.toClubId === userClub.id
-                                ? 'text-emerald-300 font-bold'
-                                : 'text-slate-100 font-semibold'
-                            }`}
-                          >
-                            {tr.toClubName}
-                          </span>
+                          {tr.toClub ? (
+                            <button
+                              type="button"
+                              onClick={() => openClubProfile(tr.toClub!)}
+                              className={`truncate max-w-[140px] hover:underline cursor-pointer text-left ${
+                                tr.toClubId === userClub.id
+                                  ? 'text-emerald-300 font-bold'
+                                  : 'text-slate-100 font-semibold hover:text-sky-300'
+                              }`}
+                            >
+                              {tr.toClubName}
+                            </button>
+                          ) : (
+                            <span
+                              className={`truncate max-w-[140px] ${
+                                tr.toClubId === userClub.id
+                                  ? 'text-emerald-300 font-bold'
+                                  : 'text-slate-100 font-semibold'
+                              }`}
+                            >
+                              {tr.toClubName}
+                            </span>
+                          )}
                           {toLeague && (
                             <span className="text-[9px] font-mono px-1 py-0.5 rounded bg-slate-950 border border-slate-800 text-slate-500 shrink-0">
                               {toLeague.shortName}

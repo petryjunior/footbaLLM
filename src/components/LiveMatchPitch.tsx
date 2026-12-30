@@ -5,6 +5,8 @@ interface LiveMatchPitchProps {
   homeClub: Club;
   awayClub: Club;
   minute: number; // 0 to 90
+  half?: 1 | 2;
+  isMatchEnded?: boolean;
   isPlaying: boolean;
   speed: 1 | 2 | 4;
   events: MatchEvent[];
@@ -96,7 +98,8 @@ interface GoalStep {
 function buildGoalPlaybook(
   teamArr: { x: number; y: number }[],
   ball: { x: number; y: number },
-  dir: number
+  dir: number,
+  activeCount: number = 11
 ): { startCarrier: number; steps: GoalStep[] } {
   // Helper: convert attacking-distance-from-own-goal (0..1) to actual pitch X based on attack direction
   const ax = (dist: number) => (dir > 0 ? dist : 1 - dist);
@@ -104,11 +107,12 @@ function buildGoalPlaybook(
   const flank = Math.random() < 0.5 ? 1 : -1;
   const wingY = flank > 0 ? 0.84 + Math.random() * 0.06 : 0.1 + Math.random() * 0.06;
   const oppWingY = 1 - wingY;
+  const maxIdx = Math.max(7, Math.min(teamArr.length, activeCount));
 
-  // Pick closest outfield player (mid/fwd) to start the move naturally from current ball location
-  let startCarrier = 6;
+  // Pick closest ACTIVE (non-sent-off) outfield player to start the move naturally from current ball location
+  let startCarrier = Math.min(6, maxIdx - 1);
   let bestD = 999;
-  for (const idx of [4, 5, 6, 7, 8, 9, 10]) {
+  for (let idx = 4; idx < maxIdx; idx++) {
     const p = teamArr[idx];
     if (!p) continue;
     const d = Math.hypot(p.x - ball.x, p.y - ball.y);
@@ -119,9 +123,9 @@ function buildGoalPlaybook(
   }
 
   const pickOther = (preferred: number[], exclude: number[]) =>
-    preferred.find((i) => !exclude.includes(i) && teamArr[i]) ??
-    [5, 6, 7, 8, 9, 10].find((i) => !exclude.includes(i)) ??
-    9;
+    preferred.find((i) => i < maxIdx && !exclude.includes(i) && teamArr[i]) ??
+    [5, 6, 7, 8, 9, 10, 4, 3].find((i) => i < maxIdx && !exclude.includes(i)) ??
+    Math.min(6, maxIdx - 1);
 
   // Weighted variety: 6 distinct realistic football goal patterns!
   const roll = Math.random();
@@ -375,7 +379,7 @@ interface SimState {
   ball: { x: number; y: number };
   homePos: { x: number; y: number }[];
   awayPos: { x: number; y: number }[];
-  lastHandledGoalMinute: number;
+  lastHandledGoalKey: string;
   lastHandledChanceMinute: number;
   shotWillScore: boolean;
   shotCooldown: number;
@@ -389,6 +393,8 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
   homeClub,
   awayClub,
   minute,
+  half,
+  isMatchEnded = false,
   isPlaying,
   speed,
   events,
@@ -402,7 +408,7 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
   const onGoalBallInNetRef = useRef(onGoalBallInNet);
   onGoalBallInNetRef.current = onGoalBallInNet;
 
-  const isSecondHalf = minute > 45;
+  const isSecondHalf = half ? half === 2 : minute > 45;
   const homeDir = isSecondHalf ? -1 : 1;
   const awayDir = -homeDir;
 
@@ -415,7 +421,7 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
       ? awayClub.tactics.customPositions.map(([x, y]) => [x * 0.72, y] as [number, number])
       : getFormationCoords(awayClub.tactics.formation);
 
-  // Swap ends after Halftime (minute > 45)!
+  // Swap ends cleanly for 2nd Half (Home on RIGHT attacking left, Away on LEFT attacking right)!
   const homeBase = isSecondHalf
     ? rawHomeBase.map(([x, y]) => [1 - x, 1 - y] as [number, number])
     : rawHomeBase;
@@ -425,7 +431,7 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
 
   const simRef = useRef<SimState>({
     phase: 'kickoff',
-    team: 'home',
+    team: isSecondHalf ? 'away' : 'home',
     carrierIdx: 9,
     targetIdx: 6,
     timer: 0,
@@ -434,7 +440,7 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
     ball: { x: 0.5, y: 0.5 },
     homePos: homeBase.map(([x, y]) => ({ x, y })),
     awayPos: awayBase.map(([x, y]) => ({ x, y })),
-    lastHandledGoalMinute: -1,
+    lastHandledGoalKey: '',
     lastHandledChanceMinute: -1,
     shotWillScore: false,
     shotCooldown: 0,
@@ -444,27 +450,37 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
     stepPassStarted: false,
   });
 
-  // Reset positions on new match kickoff OR when swapping ends for the 2nd half (minute 46)
-  useEffect(() => {
-    if (minute === 0 || minute === 46) {
+  // Synchronously snap teams to correct kickoff sides BEFORE any frame paints on match start OR 2nd-half start!
+  const kickoffKey = `${homeClub.id}_${awayClub.id}_${isSecondHalf ? 'h2' : 'h1'}_${minute === 0 ? 'm0' : 'run'}`;
+  const prevKickoffKeyRef = useRef<string>(kickoffKey);
+  if (prevKickoffKeyRef.current !== kickoffKey) {
+    const prevKey = prevKickoffKeyRef.current;
+    prevKickoffKeyRef.current = kickoffKey;
+    const isNewMatch =
+      minute === 0 || !prevKey.startsWith(`${homeClub.id}_${awayClub.id}_`);
+    const enteredSecondHalf = isSecondHalf && !prevKey.includes('_h2_');
+    if (isNewMatch || enteredSecondHalf) {
+      // In BOTH halves, the kicking-off team occupies the LEFT half (x < 0.5) and passes back to x = 0.4!
       simRef.current = {
         ...simRef.current,
         phase: 'kickoff',
-        team: minute === 46 ? 'away' : 'home',
+        team: isSecondHalf ? 'away' : 'home',
         carrierIdx: 9,
         targetIdx: 6,
         timer: 0,
         passFrom: { x: 0.5, y: 0.5 },
-        passTo: { x: minute === 46 ? 0.6 : 0.4, y: 0.5 },
+        passTo: { x: 0.4, y: 0.5 },
         ball: { x: 0.5, y: 0.5 },
         homePos: homeBase.map(([x, y]) => ({ x, y })),
         awayPos: awayBase.map(([x, y]) => ({ x, y })),
-        ...(minute === 0
-          ? { lastHandledGoalMinute: -1, lastHandledChanceMinute: -1 }
-          : {}),
+        activeGoalEvent: null,
+        goalSteps: [],
+        goalStepIdx: 0,
+        stepPassStarted: false,
+        ...(isNewMatch ? { lastHandledGoalKey: '', lastHandledChanceMinute: -1 } : {}),
       };
     }
-  }, [minute === 0, minute === 46, homeClub.id, awayClub.id]);
+  }
 
   const awayFill = colorsTooClose(homeClub.primaryColor, awayClub.primaryColor)
     ? awayClub.secondaryColor === homeClub.primaryColor
@@ -495,9 +511,16 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
       // Scaled proportionally to match clock speed (1x=1150ms, 2x=550ms, 4x=200ms)
       const stepMult = speed === 1 ? 0.55 : speed === 2 ? 1.05 : 2.0;
 
-      if (isPlaying && minute > 0 && minute < 90) {
+      const activeCountFor = (t: 'home' | 'away') =>
+        Math.max(7, 11 - (t === 'home' ? homeRedCount : awayRedCount));
+
+      if (isPlaying && (minute > 0 || isSecondHalf) && !isMatchEnded) {
         s.timer += 1 * stepMult;
         if (s.shotCooldown > 0) s.shotCooldown = Math.max(0, s.shotCooldown - stepMult);
+        // Never allow a sent-off player index to remain carrier or target!
+        const curMax = activeCountFor(s.team);
+        if (s.carrierIdx >= curMax) s.carrierIdx = curMax - 1;
+        if (s.targetIdx >= curMax) s.targetIdx = curMax - 1;
 
         // Trigger build-up for upcoming goal!
         if (upcomingGoal) {
@@ -513,15 +536,23 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
 
         // Trigger varied multi-step goal build-up (6 distinct patterns, NO teleporting, real box finishes!)
         const goalToPlay = pendingGoal ?? activeGoal;
-        if (goalToPlay && s.lastHandledGoalMinute !== goalToPlay.minute) {
-          s.lastHandledGoalMinute = goalToPlay.minute;
+        const goalKey = goalToPlay
+          ? `${goalToPlay.minute}_${goalToPlay.addedMinute ?? 0}_${goalToPlay.clubId}_${goalToPlay.playerName ?? ''}`
+          : '';
+        if (goalToPlay && s.lastHandledGoalKey !== goalKey) {
+          s.lastHandledGoalKey = goalKey;
           s.activeGoalEvent = goalToPlay;
           const scoringTeam: 'home' | 'away' =
             goalToPlay.clubId === homeClub.id ? 'home' : 'away';
           const scoreDir = scoringTeam === 'home' ? homeDir : awayDir;
           s.team = scoringTeam;
           const teamArrG = scoringTeam === 'home' ? s.homePos : s.awayPos;
-          const playbook = buildGoalPlaybook(teamArrG, s.ball, scoreDir);
+          const playbook = buildGoalPlaybook(
+            teamArrG,
+            s.ball,
+            scoreDir,
+            activeCountFor(scoringTeam)
+          );
           s.carrierIdx = playbook.startCarrier;
           s.goalSteps = playbook.steps;
           s.goalStepIdx = 0;
@@ -545,7 +576,12 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
           const chanceDir = attTeam === 'home' ? homeDir : awayDir;
           s.team = attTeam;
           const teamArrC = attTeam === 'home' ? s.homePos : s.awayPos;
-          const playbook = buildGoalPlaybook(teamArrC, s.ball, chanceDir);
+          const playbook = buildGoalPlaybook(
+            teamArrC,
+            s.ball,
+            chanceDir,
+            activeCountFor(attTeam)
+          );
           s.carrierIdx = playbook.startCarrier;
           s.goalSteps = playbook.steps;
           s.goalStepIdx = 0;
@@ -601,8 +637,8 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
 
             if (inOwnBox && isDef && s.timer > 12) {
               // Defender under pressure clears or plays cleanly up the pitch into midfield!
-              const clearTargets = [5, 6, 7, 8, 9];
-              const nextIdx = clearTargets[Math.floor(Math.random() * clearTargets.length)];
+              const clearTargets = [5, 6, 7, 8, 9].filter((i) => i < activeCountFor(s.team));
+              const nextIdx = clearTargets[Math.floor(Math.random() * clearTargets.length)] ?? 5;
               s.targetIdx = nextIdx;
               s.passFrom = { x: s.ball.x, y: s.ball.y };
               s.passTo = { x: teamArr[nextIdx].x, y: teamArr[nextIdx].y };
@@ -615,7 +651,7 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
               Math.random() < 0.26
             ) {
               // Organically launch one of the 6 attacking patterns during open play (non-scoring chance!)
-              const playbook = buildGoalPlaybook(teamArr, s.ball, dir);
+              const playbook = buildGoalPlaybook(teamArr, s.ball, dir, activeCountFor(s.team));
               s.carrierIdx = playbook.startCarrier;
               s.goalSteps = playbook.steps;
               s.goalStepIdx = 0;
@@ -657,10 +693,11 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
                 // Interception / tackle -> defender immediately wins it and clears/moves it upfield!
                 s.team = s.team === 'home' ? 'away' : 'home';
                 const newArr = s.team === 'home' ? s.homePos : s.awayPos;
+                const newMax = activeCountFor(s.team);
                 let bestIdx = 5;
                 let bestDist = 999;
                 newArr.forEach((p, idx) => {
-                  if (idx === 0) return;
+                  if (idx === 0 || idx >= newMax) return;
                   const d = Math.hypot(p.x - s.ball.x, p.y - s.ball.y);
                   if (d < bestDist) {
                     bestDist = d;
@@ -670,7 +707,8 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
                 s.carrierIdx = bestIdx;
                 // If won deep by a defender, launch a quick clearance pass up to midfield!
                 if (bestIdx <= 4) {
-                  const outlet = [5, 6, 7, 8][Math.floor(Math.random() * 4)];
+                  const outlets = [5, 6, 7, 8].filter((i) => i < newMax);
+                  const outlet = outlets[Math.floor(Math.random() * outlets.length)] ?? 5;
                   s.targetIdx = outlet;
                   s.passFrom = { x: s.ball.x, y: s.ball.y };
                   s.passTo = { x: newArr[outlet].x, y: newArr[outlet].y };
@@ -687,8 +725,9 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
                 else if (s.carrierIdx <= 7) candidates = [2, 3, 5, 6, 7, 8, 9, 10];
                 else candidates = [5, 6, 7, 8, 9, 10];
 
-                const filtered = candidates.filter((i) => i !== s.carrierIdx);
-                const nextIdx = filtered[Math.floor(Math.random() * filtered.length)] ?? 6;
+                const teamMax = activeCountFor(s.team);
+                const filtered = candidates.filter((i) => i < teamMax && i !== s.carrierIdx);
+                const nextIdx = filtered[Math.floor(Math.random() * filtered.length)] ?? 5;
                 s.targetIdx = nextIdx;
                 s.passFrom = { x: s.ball.x, y: s.ball.y };
                 s.passTo = { x: teamArr[nextIdx].x, y: teamArr[nextIdx].y };
@@ -1067,7 +1106,7 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
       ctx.strokeStyle = '#0f172a';
       ctx.stroke();
 
-      if (isPlaying && minute < 90) {
+      if (isPlaying && !isMatchEnded) {
         rafId = requestAnimationFrame(render);
       }
     };
@@ -1081,6 +1120,8 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
     homeBase,
     awayBase,
     minute,
+    isSecondHalf,
+    isMatchEnded,
     isPlaying,
     speed,
     activeGoal,
@@ -1088,17 +1129,22 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
     activeChance,
     pendingGoal,
     homePossessionPct,
+    homeRedCount,
+    awayRedCount,
   ]);
+
+  const leftTeam = isSecondHalf ? awayClub : homeClub;
+  const rightTeam = isSecondHalf ? homeClub : awayClub;
 
   return (
     <div className="relative rounded-2xl overflow-hidden border border-slate-700/80 bg-emerald-950 shadow-xl">
       <canvas ref={canvasRef} width={760} height={410} className="w-full h-auto block" />
       <div className="absolute bottom-2 left-3 right-3 flex items-center justify-between text-[11px] font-semibold pointer-events-none">
         <span className="px-2 py-0.5 rounded bg-slate-950/75 text-slate-200 border border-white/10">
-          ← {homeClub.shortName} ({homeClub.tactics.formation})
+          ← {leftTeam.shortName} ({leftTeam.tactics.formation})
         </span>
         <span className="px-2 py-0.5 rounded bg-slate-950/75 text-slate-200 border border-white/10">
-          {awayClub.shortName} ({awayClub.tactics.formation}) →
+          {rightTeam.shortName} ({rightTeam.tactics.formation}) →
         </span>
       </div>
     </div>

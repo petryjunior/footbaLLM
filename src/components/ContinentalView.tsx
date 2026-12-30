@@ -1,18 +1,23 @@
 import React, { useState } from 'react';
-import { ContinentalCompId, ContinentalMatch, GameState } from '../types/game';
+import { ContinentalCompId, ContinentalMatch, GameState, Language } from '../types/game';
 import { computeGroupStandings } from '../engine/continental';
 import { ClubBadge } from './ClubBadge';
+import { usePersonProfile } from './PersonProfileModal';
+import { formatMatchweekDate } from '../utils/dates';
 import { Trophy, Globe, MessageSquare, Crown } from 'lucide-react';
 
 interface ContinentalViewProps {
   state: GameState;
+  language?: Language;
   onMessageManager: (clubId: string) => void;
 }
 
 export const ContinentalView: React.FC<ContinentalViewProps> = ({
   state,
+  language = 'en',
   onMessageManager,
 }) => {
+  const { openClubProfile } = usePersonProfile();
   const userContinent = state.leagues[state.userLeagueId]?.continent;
   const [selectedComp, setSelectedComp] = useState<ContinentalCompId>(
     userContinent === 'South America' ? 'libertadores' : 'ucl'
@@ -51,7 +56,9 @@ export const ContinentalView: React.FC<ContinentalViewProps> = ({
         }`}
       >
         <div className="flex items-center justify-between text-[10px] text-slate-500 font-mono">
-          <span>Week {m.scheduledWeek}</span>
+          <span>
+            Week {m.scheduledWeek} • {formatMatchweekDate(state.season, m.scheduledWeek, language, state.maxWeeks)}
+          </span>
           {m.penaltiesNote && <span className="text-amber-400">{m.penaltiesNote}</span>}
         </div>
         <div
@@ -59,7 +66,13 @@ export const ContinentalView: React.FC<ContinentalViewProps> = ({
             m.winnerClubId === h.id ? 'text-emerald-300 font-bold' : 'text-slate-200'
           }`}
         >
-          <span className="truncate">{h.name}</span>
+          <button
+            type="button"
+            onClick={() => openClubProfile(h)}
+            className="truncate hover:text-sky-300 hover:underline cursor-pointer text-left"
+          >
+            {h.name}
+          </button>
           <span className="font-mono font-bold">{m.played ? m.homeGoals : '-'}</span>
         </div>
         <div
@@ -67,7 +80,13 @@ export const ContinentalView: React.FC<ContinentalViewProps> = ({
             m.winnerClubId === a.id ? 'text-emerald-300 font-bold' : 'text-slate-200'
           }`}
         >
-          <span className="truncate">{a.name}</span>
+          <button
+            type="button"
+            onClick={() => openClubProfile(a)}
+            className="truncate hover:text-sky-300 hover:underline cursor-pointer text-left"
+          >
+            {a.name}
+          </button>
           <span className="font-mono font-bold">{m.played ? m.awayGoals : '-'}</span>
         </div>
       </div>
@@ -118,7 +137,13 @@ export const ContinentalView: React.FC<ContinentalViewProps> = ({
               <div className="text-xs uppercase tracking-widest text-amber-300 font-bold">
                 {comp.name} Champions
               </div>
-              <div className="text-xl font-black text-white">{champion.name}</div>
+              <button
+                type="button"
+                onClick={() => openClubProfile(champion)}
+                className="text-xl font-black text-white hover:text-amber-200 hover:underline cursor-pointer text-left"
+              >
+                {champion.name}
+              </button>
             </div>
           </div>
           {finalMatch && (
@@ -149,10 +174,19 @@ export const ContinentalView: React.FC<ContinentalViewProps> = ({
                 >
                   <div className="min-w-0">
                     <div className="text-[10px] font-mono text-slate-500 uppercase">
-                      Week {m.scheduledWeek} • {m.stage === 'group' ? `Grp ${m.groupName}` : m.stage} •{' '}
-                      {isHome ? 'HOME' : 'AWAY'}
+                      Week {m.scheduledWeek} ({formatMatchweekDate(state.season, m.scheduledWeek, language, state.maxWeeks)}) •{' '}
+                      {m.stage === 'group' ? `Grp ${m.groupName}` : m.stage} • {isHome ? 'HOME' : 'AWAY'}
                     </div>
-                    <div className="font-semibold text-slate-100 truncate">vs {opp.name}</div>
+                    <div className="font-semibold text-slate-100 truncate">
+                      vs{' '}
+                      <button
+                        type="button"
+                        onClick={() => openClubProfile(opp)}
+                        className="hover:text-sky-300 hover:underline cursor-pointer"
+                      >
+                        {opp.name}
+                      </button>
+                    </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {m.played ? (
@@ -259,13 +293,17 @@ export const ContinentalView: React.FC<ContinentalViewProps> = ({
                       >
                         <td className="px-3 py-2 font-mono text-slate-400">{idx + 1}</td>
                         <td className="px-3 py-2">
-                          <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openClubProfile(c)}
+                            className="flex items-center gap-2 text-left group cursor-pointer"
+                          >
                             <ClubBadge club={c} size="xs" />
-                            <span className="truncate">{c.name}</span>
+                            <span className="truncate group-hover:text-sky-300 group-hover:underline">{c.name}</span>
                             <span className="text-[10px] text-slate-500">
                               {state.leagues[c.leagueId]?.shortName}
                             </span>
-                          </div>
+                          </button>
                         </td>
                         <td className="px-2 py-2 text-center font-mono">{row.played}</td>
                         <td className="px-2 py-2 text-center font-mono">{row.won}</td>

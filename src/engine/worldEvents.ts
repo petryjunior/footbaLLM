@@ -160,8 +160,8 @@ export function runWeeklyWorldPulse(state: GameState, language: Language = 'en')
           week: state.week,
           outlet,
           headline: isPt
-            ? `BASE EM ALTA: Investimento na academia impulsiona ${prospect.name} (+1 OVR)`
-            : `ACADEMY PAYOFF: Elite youth investment boosts ${prospect.name} (+1 OVR)`,
+            ? `BASE EM ALTA: Investimento na academia impulsiona o jovem ${prospect.name}`
+            : `ACADEMY PAYOFF: Elite youth investment accelerates ${prospect.name}'s development`,
           body: isPt
             ? `O trabalho de excelência nas categorias de base do ${userClub.name} já rende frutos no elenco principal.`
             : `Heavy investment in ${userClub.name}'s youth setup is paying off on the training pitch.`,
@@ -636,8 +636,8 @@ export function runWeeklyWorldPulse(state: GameState, language: Language = 'en')
           week: state.week,
           outlet,
           headline: isPt
-            ? `JOIA DA BASE: ${youth.name} brilha nos treinos do ${userClub.name} (+2 OVR)`
-            : `ACADEMY BREAKTHROUGH: ${userClub.name} teenager ${youth.name} turns heads in training (+2 OVR)`,
+            ? `JOIA DA BASE: ${youth.name} brilha nos treinos do ${userClub.name}`
+            : `ACADEMY BREAKTHROUGH: ${userClub.name} teenager ${youth.name} turns heads in training`,
           body: isPt
             ? `A torcida já pede chances para o jovem de ${youth.age} anos no time titular de ${state.managerName}.`
             : `Supporters are buzzing about the ${youth.age}-year-old prospect pushing for first-team minutes under ${state.managerName}.`,
@@ -842,8 +842,8 @@ export function runWeeklyWorldPulse(state: GameState, language: Language = 'en')
         week: state.week,
         outlet: 'Fabrizio Romano',
         headline: isPt
-          ? `MERCADO: ${buyer.name} contrata ${target.name} (${target.rating} OVR) do ${seller.name} por £${fee}M`
-          : `TRANSFER DONE: ${buyer.name} sign ${target.name} (${target.rating} OVR) from ${seller.name} for £${fee}M`,
+          ? `MERCADO: ${buyer.name} contrata ${target.name} do ${seller.name} por £${fee}M`
+          : `TRANSFER DONE: ${buyer.name} sign ${target.name} from ${seller.name} for £${fee}M`,
         body: isPt
           ? `O mercado segue agitado na Rodada ${state.week}: ${target.name} assina contrato e reforça o elenco de ${buyer.manager}.`
           : `Active market in Matchweek ${state.week} as ${buyer.manager} adds ${target.name} to strengthen ${buyer.name}.`,
@@ -901,8 +901,8 @@ export function runWeeklyWorldPulse(state: GameState, language: Language = 'en')
         week: state.week,
         outlet: 'Fabrizio Romano',
         headline: isPt
-          ? `AGENTE LIVRE: ${buyer.name} vence concorrência e fecha com ${fa.name} (${fa.rating} OVR)`
-          : `FREE AGENT SIGNED: ${buyer.name} win the race for ${fa.name} (${fa.rating} OVR)`,
+          ? `AGENTE LIVRE: ${buyer.name} vence concorrência e fecha com ${fa.name}`
+          : `FREE AGENT SIGNED: ${buyer.name} win the race for ${fa.name}`,
         body: isPt
           ? `Sem custos de transferência, ${fa.name} reforça o ${buyer.name} imediatamente.`
           : `Out of contract ${fa.name} has agreed terms with ${buyer.name} on a free transfer.`,
@@ -925,6 +925,91 @@ export function runWeeklyWorldPulse(state: GameState, language: Language = 'en')
 
   // Keep reference to getAgentPersonality used cleanly if needed
   void getAgentPersonality;
+
+  // =========================================================================
+  // PART 4B: FINAL-STRETCH RUN-IN DRAMA (Title, Promotion, Relegation pressure!)
+  // =========================================================================
+  const weeksLeft = state.maxWeeks - state.week;
+  if (weeksLeft >= 1 && weeksLeft <= 5) {
+    const uLeague = state.leagues[userClub.leagueId];
+    const table = Object.values(nextClubs)
+      .filter((c) => c.leagueId === userClub.leagueId)
+      .sort((a, b) => b.points - a.points || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf);
+    const uIdx = table.findIndex((c) => c.id === userClub.id);
+    const uRank = uIdx + 1;
+    const leaderPts = table[0]?.points ?? 0;
+    const promoSpots = uLeague?.tier === 2 ? uLeague.promotionSpots ?? 2 : 0;
+    const promoCutoffPts = promoSpots > 0 ? table[promoSpots - 1]?.points ?? 0 : 0;
+    const chaseCutoffPts = promoSpots > 0 ? table[promoSpots]?.points ?? 0 : 0;
+    const relStartIdx = Math.max(0, table.length - (uLeague?.relegationSpots ?? 0));
+    const safePts = uLeague?.relegationSpots ? table[Math.max(0, relStartIdx - 1)]?.points ?? 0 : 0;
+    const outlet = uLeague?.mediaOutlets?.[0] ?? (isPt ? 'Globo Esporte' : 'Sky Sports');
+
+    let runInHeadline = '';
+    let runInBody = '';
+    let runInInboxSubj = '';
+    let runInInboxBody = '';
+
+    if (promoSpots > 0 && (uRank <= promoSpots || promoCutoffPts - userClub.points <= 6)) {
+      const gap = uRank <= promoSpots ? userClub.points - chaseCutoffPts : promoCutoffPts - userClub.points;
+      runInHeadline = isPt
+        ? `RETA FINAL PELO ACESSO: Faltam ${weeksLeft} ${weeksLeft === 1 ? 'rodada' : 'rodadas'} para o ${userClub.name} na ${uLeague.name}!`
+        : `PROMOTION RUN-IN: ${weeksLeft} ${weeksLeft === 1 ? 'game' : 'games'} left as ${userClub.name} chase top-flight football!`;
+      runInBody = isPt
+        ? uRank <= promoSpots
+          ? `Em #${uRank} (${userClub.points} pts, ${gap >= 0 ? `+${gap}` : gap} pts sobre a zona fora do acesso), o ${userClub.name} sente a pressão máxima da torcida na reta final!`
+          : `Em #${uRank} (${userClub.points} pts), apenas ${gap} ponto(s) separam o ${userClub.name} da zona de acesso com ${weeksLeft} jogos restantes.`
+        : uRank <= promoSpots
+          ? `Sitting #${uRank} (${userClub.points} pts, ${gap} pts clear of the chasing pack), ${userClub.name} face huge pressure to seal promotion in the final ${weeksLeft} matches!`
+          : `Sitting #${uRank} (${userClub.points} pts), ${userClub.name} are just ${gap} point(s) off the promotion spots with ${weeksLeft} games to go.`;
+      if (weeksLeft <= 3) {
+        runInInboxSubj = isPt
+          ? `Pressão na Reta Final: ${weeksLeft} jogos pelo acesso!`
+          : `Promotion Run-In: ${weeksLeft} decisive games left!`;
+        runInInboxBody = isPt
+          ? `${state.managerName}, a cidade inteira está mobilizada! Faltam apenas ${weeksLeft} jogos e o acesso à 1ª divisão está em jogo. Mantenha o vestiário focado — cada ponto agora vale milhões e muda o patamar do clube.`
+          : `${state.managerName}, the whole city is on edge! Only ${weeksLeft} matches remain and top-flight promotion is on the line. Keep the dressing room locked in — every single point now defines the club's future.`;
+      }
+    } else if (uRank <= 2 && leaderPts - userClub.points <= 6) {
+      runInHeadline = isPt
+        ? `BRIGA PELO TÍTULO: ${userClub.name} entra nos últimos ${weeksLeft} jogos da ${uLeague.name}!`
+        : `TITLE RACE HEATS UP: ${userClub.name} enter final ${weeksLeft} games of ${uLeague.name}!`;
+      runInBody = isPt
+        ? `Com ${userClub.points} pontos (#${uRank}), cada tropeço pode custar a taça na reta decisiva.`
+        : `On ${userClub.points} points (#${uRank}), there is zero margin for error in the title decider.`;
+    } else if (uLeague?.relegationSpots > 0 && (uIdx >= relStartIdx || userClub.points - safePts <= 4)) {
+      runInHeadline = isPt
+        ? `DRAMA CONTRA O REBAIXAMENTO: ${weeksLeft} finais para o ${userClub.name}!`
+        : `RELEGATION SIX-POINTERS: ${weeksLeft} cup finals left for ${userClub.name}!`;
+      runInBody = isPt
+        ? `Em #${uRank} (${userClub.points} pts), o ${userClub.name} precisa reagir imediatamente para escapar da queda.`
+        : `Sitting #${uRank} (${userClub.points} pts), ${userClub.name} face massive pressure to stay up.`;
+    }
+
+    if (runInHeadline) {
+      nextNews.unshift({
+        id: `news_runin_${state.season}_${state.week}`,
+        week: state.week,
+        outlet,
+        headline: runInHeadline,
+        body: runInBody,
+        category: 'match',
+      });
+    }
+    if (runInInboxSubj) {
+      nextInbox.unshift({
+        id: `msg_runin_${state.season}_${state.week}`,
+        week: state.week,
+        sender: isPt ? 'Diretoria do Clube' : 'Board of Directors',
+        role: isPt ? 'Presidência' : 'Club Ownership',
+        subject: runInInboxSubj,
+        body: runInInboxBody,
+        read: false,
+        tone: 'warning',
+        threadId: 'board_chair',
+      });
+    }
+  }
 
   return evaluateSeasonRetirements(
     {
