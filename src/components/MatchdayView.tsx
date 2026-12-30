@@ -210,7 +210,7 @@ export const MatchdayView: React.FC<MatchdayViewProps> = ({
     if (!pendingGoalAnim) return;
     const fallbackId = window.setTimeout(() => {
       triggerGoalOverlay(pendingGoalAnim);
-    }, 4500);
+    }, 9000);
     return () => window.clearTimeout(fallbackId);
   }, [pendingGoalAnim]);
 

@@ -80,8 +80,292 @@ function colorsTooClose(hex1: string, hex2: string): boolean {
   return Math.hypot(r1 - r2, g1 - g2, b1 - b2) < 110;
 }
 
+interface GoalStep {
+  kind: 'dribble' | 'pass' | 'shoot';
+  actorIdx: number;
+  targetIdx?: number;
+  /** Where the ball carrier dribbles to, or where the pass receiver runs to */
+  toX: number;
+  toY: number;
+  /** Optional runner who sprints into position during this step */
+  runnerIdx?: number;
+  runnerX?: number;
+  runnerY?: number;
+}
+
+function buildGoalPlaybook(
+  teamArr: { x: number; y: number }[],
+  ball: { x: number; y: number },
+  dir: number
+): { startCarrier: number; steps: GoalStep[] } {
+  // Helper: convert attacking-distance-from-own-goal (0..1) to actual pitch X based on attack direction
+  const ax = (dist: number) => (dir > 0 ? dist : 1 - dist);
+  // Randomize flank (+1 = bottom/right flank, -1 = top/left flank)
+  const flank = Math.random() < 0.5 ? 1 : -1;
+  const wingY = flank > 0 ? 0.84 + Math.random() * 0.06 : 0.1 + Math.random() * 0.06;
+  const oppWingY = 1 - wingY;
+
+  // Pick closest outfield player (mid/fwd) to start the move naturally from current ball location
+  let startCarrier = 6;
+  let bestD = 999;
+  for (const idx of [4, 5, 6, 7, 8, 9, 10]) {
+    const p = teamArr[idx];
+    if (!p) continue;
+    const d = Math.hypot(p.x - ball.x, p.y - ball.y);
+    if (d < bestD) {
+      bestD = d;
+      startCarrier = idx;
+    }
+  }
+
+  const pickOther = (preferred: number[], exclude: number[]) =>
+    preferred.find((i) => !exclude.includes(i) && teamArr[i]) ??
+    [5, 6, 7, 8, 9, 10].find((i) => !exclude.includes(i)) ??
+    9;
+
+  // Weighted variety: 6 distinct realistic football goal patterns!
+  const roll = Math.random();
+
+  if (roll < 0.24) {
+    // 1. WING CUTBACK: Switch wide -> winger drives to byline -> low cutback to penalty spot -> finish!
+    const winger = pickOther(flank > 0 ? [10, 8, 4] : [8, 10, 1], [startCarrier]);
+    const finisher = pickOther([9, 7, 10], [startCarrier, winger]);
+    const cutbackY = 0.44 + Math.random() * 0.12;
+    return {
+      startCarrier,
+      steps: [
+        {
+          kind: 'pass',
+          actorIdx: startCarrier,
+          targetIdx: winger,
+          toX: ax(0.68),
+          toY: wingY,
+          runnerIdx: finisher,
+          runnerX: ax(0.76),
+          runnerY: 0.5,
+        },
+        {
+          kind: 'dribble',
+          actorIdx: winger,
+          toX: ax(0.9),
+          toY: flank > 0 ? 0.8 : 0.2,
+          runnerIdx: finisher,
+          runnerX: ax(0.86),
+          runnerY: cutbackY,
+        },
+        {
+          kind: 'pass',
+          actorIdx: winger,
+          targetIdx: finisher,
+          toX: ax(0.86),
+          toY: cutbackY,
+        },
+        {
+          kind: 'shoot',
+          actorIdx: finisher,
+          toX: ax(0.99),
+          toY: 0.44 + Math.random() * 0.12,
+        },
+      ],
+    };
+  }
+
+  if (roll < 0.46) {
+    // 2. CENTRAL THROUGH-BALL: Midfield carry -> splitting vertical pass between CBs -> striker 1-on-1 in box!
+    const creator = pickOther([7, 6, 8], [startCarrier]);
+    const striker = pickOther([9, 10], [startCarrier, creator]);
+    const laneY = 0.4 + Math.random() * 0.2;
+    return {
+      startCarrier,
+      steps: [
+        {
+          kind: 'pass',
+          actorIdx: startCarrier,
+          targetIdx: creator,
+          toX: ax(0.66),
+          toY: 0.45 + (Math.random() - 0.5) * 0.18,
+          runnerIdx: striker,
+          runnerX: ax(0.78),
+          runnerY: laneY,
+        },
+        {
+          kind: 'dribble',
+          actorIdx: creator,
+          toX: ax(0.74),
+          toY: 0.5 + (Math.random() - 0.5) * 0.16,
+          runnerIdx: striker,
+          runnerX: ax(0.89),
+          runnerY: laneY,
+        },
+        {
+          kind: 'pass',
+          actorIdx: creator,
+          targetIdx: striker,
+          toX: ax(0.89),
+          toY: laneY,
+        },
+        {
+          kind: 'shoot',
+          actorIdx: striker,
+          toX: ax(0.99),
+          toY: laneY > 0.5 ? 0.45 : 0.55,
+        },
+      ],
+    };
+  }
+
+  if (roll < 0.65) {
+    // 3. FAR-POST CROSS & HEADER: Drive down one flank -> whip diagonal cross to far post -> opposite winger/ST scores!
+    const crosser = pickOther(flank > 0 ? [10, 4, 7] : [8, 1, 5], [startCarrier]);
+    const farPost = pickOther([9, 8, 10], [startCarrier, crosser]);
+    const farY = flank > 0 ? 0.36 + Math.random() * 0.08 : 0.56 + Math.random() * 0.08;
+    return {
+      startCarrier,
+      steps: [
+        {
+          kind: 'pass',
+          actorIdx: startCarrier,
+          targetIdx: crosser,
+          toX: ax(0.74),
+          toY: wingY,
+          runnerIdx: farPost,
+          runnerX: ax(0.8),
+          runnerY: oppWingY * 0.5 + 0.25,
+        },
+        {
+          kind: 'dribble',
+          actorIdx: crosser,
+          toX: ax(0.86),
+          toY: wingY,
+          runnerIdx: farPost,
+          runnerX: ax(0.9),
+          runnerY: farY,
+        },
+        {
+          kind: 'pass',
+          actorIdx: crosser,
+          targetIdx: farPost,
+          toX: ax(0.9),
+          toY: farY,
+        },
+        {
+          kind: 'shoot',
+          actorIdx: farPost,
+          toX: ax(0.99),
+          toY: flank > 0 ? 0.46 : 0.54,
+        },
+      ],
+    };
+  }
+
+  if (roll < 0.8) {
+    // 4. QUICK 1-2 WALL PASS: Striker drops to edge of D -> lays off to CAM -> sprints into box -> return pass -> finish!
+    const striker = pickOther([9, 10], [startCarrier]);
+    const cam = pickOther([7, 8, 6], [startCarrier, striker]);
+    const wallY = 0.42 + Math.random() * 0.16;
+    const camY = wallY > 0.5 ? wallY - 0.14 : wallY + 0.14;
+    return {
+      startCarrier,
+      steps: [
+        {
+          kind: 'pass',
+          actorIdx: startCarrier,
+          targetIdx: striker,
+          toX: ax(0.76),
+          toY: wallY,
+          runnerIdx: cam,
+          runnerX: ax(0.78),
+          runnerY: camY,
+        },
+        {
+          kind: 'pass',
+          actorIdx: striker,
+          targetIdx: cam,
+          toX: ax(0.79),
+          toY: camY,
+          runnerIdx: striker,
+          runnerX: ax(0.89),
+          runnerY: wallY,
+        },
+        {
+          kind: 'pass',
+          actorIdx: cam,
+          targetIdx: striker,
+          toX: ax(0.89),
+          toY: wallY,
+        },
+        {
+          kind: 'shoot',
+          actorIdx: striker,
+          toX: ax(0.99),
+          toY: 0.45 + Math.random() * 0.1,
+        },
+      ],
+    };
+  }
+
+  if (roll < 0.91) {
+    // 5. COUNTER-ATTACK SOLO RUN: Quick forward outlet -> striker drives all the way into the box -> 1-on-1 finish!
+    const runner = pickOther([9, 10, 8], [startCarrier]);
+    const breakY = 0.34 + Math.random() * 0.32;
+    const finishY = 0.44 + Math.random() * 0.12;
+    return {
+      startCarrier,
+      steps: [
+        {
+          kind: 'pass',
+          actorIdx: startCarrier,
+          targetIdx: runner,
+          toX: ax(0.64),
+          toY: breakY,
+        },
+        {
+          kind: 'dribble',
+          actorIdx: runner,
+          toX: ax(0.88),
+          toY: finishY,
+        },
+        {
+          kind: 'shoot',
+          actorIdx: runner,
+          toX: ax(0.99),
+          toY: finishY > 0.5 ? 0.45 : 0.55,
+        },
+      ],
+    };
+  }
+
+  // 6. EDGE-OF-BOX CURLER (~9% of goals): Cut inside from half-space to the D -> bend into far corner!
+  const shooter = pickOther([7, 8, 10], [startCarrier]);
+  const cutY = flank > 0 ? 0.64 : 0.36;
+  return {
+    startCarrier,
+    steps: [
+      {
+        kind: 'pass',
+        actorIdx: startCarrier,
+        targetIdx: shooter,
+        toX: ax(0.71),
+        toY: flank > 0 ? 0.76 : 0.24,
+      },
+      {
+        kind: 'dribble',
+        actorIdx: shooter,
+        toX: ax(0.81),
+        toY: cutY,
+      },
+      {
+        kind: 'shoot',
+        actorIdx: shooter,
+        toX: ax(0.99),
+        toY: flank > 0 ? 0.45 : 0.55,
+      },
+    ],
+  };
+}
+
 interface SimState {
-  phase: 'kickoff' | 'dribble' | 'pass' | 'goal_buildup' | 'box_pass' | 'shot' | 'goal_celebration';
+  phase: 'kickoff' | 'dribble' | 'pass' | 'goal_script' | 'box_pass' | 'shot' | 'goal_celebration';
   team: 'home' | 'away';
   carrierIdx: number;
   targetIdx: number;
@@ -96,6 +380,9 @@ interface SimState {
   shotWillScore: boolean;
   shotCooldown: number;
   activeGoalEvent: MatchEvent | null;
+  goalSteps: GoalStep[];
+  goalStepIdx: number;
+  stepPassStarted: boolean;
 }
 
 export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
@@ -152,6 +439,9 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
     shotWillScore: false,
     shotCooldown: 0,
     activeGoalEvent: null,
+    goalSteps: [],
+    goalStepIdx: 0,
+    stepPassStarted: false,
   });
 
   // Reset positions on new match kickoff OR when swapping ends for the 2nd half (minute 46)
@@ -221,60 +511,48 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
           }
         }
 
-        // Trigger natural run-of-play goal buildup (NO teleporting, ball flows smoothly into box & net!)
+        // Trigger varied multi-step goal build-up (6 distinct patterns, NO teleporting, real box finishes!)
         const goalToPlay = pendingGoal ?? activeGoal;
         if (goalToPlay && s.lastHandledGoalMinute !== goalToPlay.minute) {
           s.lastHandledGoalMinute = goalToPlay.minute;
           s.activeGoalEvent = goalToPlay;
           const scoringTeam: 'home' | 'away' =
             goalToPlay.clubId === homeClub.id ? 'home' : 'away';
+          const scoreDir = scoringTeam === 'home' ? homeDir : awayDir;
           s.team = scoringTeam;
           const teamArrG = scoringTeam === 'home' ? s.homePos : s.awayPos;
-          // Pick the midfielder/winger closest to the current ball to carry the attack forward naturally
-          let bestCarrier = 7;
-          let bestDist = 999;
-          for (const idx of [5, 6, 7, 8, 9, 10]) {
-            const p = teamArrG[idx];
-            if (!p) continue;
-            const d = Math.hypot(p.x - s.ball.x, p.y - s.ball.y);
-            if (d < bestDist) {
-              bestDist = d;
-              bestCarrier = idx;
-            }
-          }
-          const strikerIdx = bestCarrier === 9 ? 10 : 9;
-          s.carrierIdx = bestCarrier;
-          s.targetIdx = strikerIdx;
+          const playbook = buildGoalPlaybook(teamArrG, s.ball, scoreDir);
+          s.carrierIdx = playbook.startCarrier;
+          s.goalSteps = playbook.steps;
+          s.goalStepIdx = 0;
+          s.stepPassStarted = false;
           s.shotWillScore = true;
-          s.phase = 'goal_buildup';
+          s.phase = 'goal_script';
           s.timer = 0;
         } else if (
           !pendingGoal &&
           activeChance &&
           s.lastHandledChanceMinute !== activeChance.minute &&
           s.phase !== 'shot' &&
-          s.phase !== 'goal_buildup' &&
+          s.phase !== 'goal_script' &&
           s.phase !== 'box_pass' &&
           s.phase !== 'goal_celebration'
         ) {
+          // Run the EXACT SAME 6 attacking patterns for non-scoring chances so the viewer never knows if it's a goal!
           s.lastHandledChanceMinute = activeChance.minute;
           const attTeam: 'home' | 'away' =
             activeChance.clubId === homeClub.id ? 'home' : 'away';
           const chanceDir = attTeam === 'home' ? homeDir : awayDir;
           s.team = attTeam;
           const teamArrC = attTeam === 'home' ? s.homePos : s.awayPos;
-          const boxX = chanceDir > 0 ? 0.79 + Math.random() * 0.06 : 0.21 - Math.random() * 0.06;
-          const boxY = 0.34 + Math.random() * 0.32;
-          const assistX = chanceDir > 0 ? 0.67 + Math.random() * 0.05 : 0.33 - Math.random() * 0.05;
-          const assistY = 0.3 + Math.random() * 0.4;
-          teamArrC[8] = { x: assistX, y: assistY };
-          teamArrC[10] = { x: boxX, y: boxY };
-          s.carrierIdx = 8;
-          s.targetIdx = 10;
-          s.passFrom = { x: assistX, y: assistY };
-          s.passTo = { x: boxX, y: boxY };
+          const playbook = buildGoalPlaybook(teamArrC, s.ball, chanceDir);
+          s.carrierIdx = playbook.startCarrier;
+          s.goalSteps = playbook.steps;
+          s.goalStepIdx = 0;
+          s.stepPassStarted = false;
           s.shotWillScore = false;
-          s.phase = 'box_pass';
+          s.shotCooldown = 140;
+          s.phase = 'goal_script';
           s.timer = 0;
         }
 
@@ -313,8 +591,8 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
               s.timer = 0;
             }
           } else {
-            // Outfield player dribbles forward (with slight lateral weave for natural movement)
-            carrier.x = Math.max(0.08, Math.min(0.92, carrier.x + dir * 0.0024 * stepMult));
+            // Outfield player dribbles forward at natural match speed (identical to attacking plays!)
+            carrier.x = Math.max(0.08, Math.min(0.92, carrier.x + dir * 0.0038 * stepMult));
             s.ball.x += (carrier.x + dir * 0.012 - s.ball.x) * 0.35;
             s.ball.y += (carrier.y - s.ball.y) * 0.35;
 
@@ -329,6 +607,22 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
               s.passFrom = { x: s.ball.x, y: s.ball.y };
               s.passTo = { x: teamArr[nextIdx].x, y: teamArr[nextIdx].y };
               s.phase = 'pass';
+              s.timer = 0;
+            } else if (
+              !isDef &&
+              s.shotCooldown <= 0 &&
+              s.timer > 24 &&
+              Math.random() < 0.26
+            ) {
+              // Organically launch one of the 6 attacking patterns during open play (non-scoring chance!)
+              const playbook = buildGoalPlaybook(teamArr, s.ball, dir);
+              s.carrierIdx = playbook.startCarrier;
+              s.goalSteps = playbook.steps;
+              s.goalStepIdx = 0;
+              s.stepPassStarted = false;
+              s.shotWillScore = false;
+              s.shotCooldown = 180;
+              s.phase = 'goal_script';
               s.timer = 0;
             } else if (
               inShootingRange &&
@@ -403,36 +697,117 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
               }
             }
           }
-        } else if (s.phase === 'goal_buildup') {
-          // Natural attacking run: carrier dribbles forward while striker makes a run into the box
-          const dir = s.team === 'home' ? homeDir : awayDir;
-          const striker = teamArr[s.targetIdx];
-          const targetBoxX = dir > 0 ? 0.85 : 0.15;
-          const targetBoxY = 0.44 + (s.lastHandledGoalMinute % 3) * 0.06;
-          // Move carrier smoothly toward edge of the box
-          const targetCarrierX = dir > 0 ? 0.72 : 0.28;
-          carrier.x += (targetCarrierX - carrier.x) * Math.min(0.12, 0.075 * stepMult);
-          s.ball.x += (carrier.x + dir * 0.014 - s.ball.x) * 0.32;
-          s.ball.y += (carrier.y - s.ball.y) * 0.32;
-          // Striker makes a sharp run into the penalty area
-          if (striker) {
-            striker.x += (targetBoxX - striker.x) * Math.min(0.14, 0.085 * stepMult);
-            striker.y += (targetBoxY - striker.y) * Math.min(0.14, 0.085 * stepMult);
-          }
-          const carrierReady = dir > 0 ? carrier.x >= 0.66 : carrier.x <= 0.34;
-          const strikerReady = striker
-            ? dir > 0
-              ? striker.x >= 0.78
-              : striker.x <= 0.22
-            : true;
-          if ((carrierReady && strikerReady && s.timer > 14) || s.timer > 42) {
-            s.passFrom = { x: s.ball.x, y: s.ball.y };
-            s.passTo = {
-              x: striker ? striker.x : targetBoxX,
-              y: striker ? striker.y : targetBoxY,
-            };
-            s.phase = 'box_pass';
+        } else if (s.phase === 'goal_script') {
+          const step = s.goalSteps[s.goalStepIdx];
+          if (!step) {
+            s.phase = 'dribble';
             s.timer = 0;
+          } else {
+            const actor = teamArr[step.actorIdx];
+            // Move any supporting runner at natural match speed (no sudden turbo speed-up!)
+            if (step.runnerIdx !== undefined && step.runnerX !== undefined && step.runnerY !== undefined) {
+              const runner = teamArr[step.runnerIdx];
+              if (runner) {
+                const dxR = step.runnerX - runner.x;
+                const dyR = step.runnerY - runner.y;
+                const distR = Math.hypot(dxR, dyR);
+                const runSpd = 0.0046 * stepMult;
+                if (distR > runSpd) {
+                  runner.x += (dxR / distR) * runSpd;
+                  runner.y += (dyR / distR) * runSpd;
+                } else {
+                  runner.x = step.runnerX;
+                  runner.y = step.runnerY;
+                }
+              }
+            }
+
+            if (step.kind === 'dribble' && actor) {
+              s.carrierIdx = step.actorIdx;
+              const dx = step.toX - actor.x;
+              const dy = step.toY - actor.y;
+              const dist = Math.hypot(dx, dy);
+              const spd = 0.0042 * stepMult;
+              if (dist > spd) {
+                actor.x += (dx / dist) * spd;
+                actor.y += (dy / dist) * spd;
+              } else {
+                actor.x = step.toX;
+                actor.y = step.toY;
+              }
+              const dir = s.team === 'home' ? homeDir : awayDir;
+              s.ball.x += (actor.x + dir * 0.013 - s.ball.x) * 0.35;
+              s.ball.y += (actor.y - s.ball.y) * 0.35;
+              if (dist <= 0.025 || s.timer > 110) {
+                s.goalStepIdx++;
+                s.stepPassStarted = false;
+                s.timer = 0;
+              }
+            } else if (step.kind === 'pass' && step.targetIdx !== undefined) {
+              const recv = teamArr[step.targetIdx];
+              // Receiver makes a smooth natural-speed run toward the pass destination
+              if (recv) {
+                const dxR = step.toX - recv.x;
+                const dyR = step.toY - recv.y;
+                const distR = Math.hypot(dxR, dyR);
+                const rSpd = 0.0048 * stepMult;
+                if (distR > rSpd) {
+                  recv.x += (dxR / distR) * rSpd;
+                  recv.y += (dyR / distR) * rSpd;
+                } else {
+                  recv.x = step.toX;
+                  recv.y = step.toY;
+                }
+              }
+              if (!s.stepPassStarted) {
+                s.passFrom = { x: s.ball.x, y: s.ball.y };
+                s.passTo = { x: step.toX, y: step.toY };
+                s.stepPassStarted = true;
+                s.timer = 0;
+              }
+              const duration = 22;
+              const p = Math.min(1, s.timer / duration);
+              const ease = 1 - Math.pow(1 - p, 2);
+              const destX = recv ? recv.x : step.toX;
+              const destY = recv ? recv.y : step.toY;
+              s.ball.x = s.passFrom.x + (destX - s.passFrom.x) * ease;
+              s.ball.y = s.passFrom.y + (destY - s.passFrom.y) * ease;
+              if (p >= 1) {
+                // For non-scoring attacks, defenders can intercept the final pass (~28% chance) for realism!
+                const isLastPass = s.goalStepIdx === s.goalSteps.length - 2;
+                if (!s.shotWillScore && isLastPass && Math.random() < 0.28) {
+                  s.team = s.team === 'home' ? 'away' : 'home';
+                  s.carrierIdx = 2;
+                  s.goalSteps = [];
+                  s.goalStepIdx = 0;
+                  s.phase = 'dribble';
+                  s.timer = 0;
+                } else {
+                  s.carrierIdx = step.targetIdx;
+                  s.goalStepIdx++;
+                  s.stepPassStarted = false;
+                  s.timer = 0;
+                }
+              }
+            } else if (step.kind === 'shoot' && actor) {
+              const dir = s.team === 'home' ? homeDir : awayDir;
+              s.carrierIdx = step.actorIdx;
+              s.passFrom = { x: actor.x, y: actor.y };
+              if (s.shotWillScore) {
+                s.passTo = { x: step.toX, y: step.toY };
+              } else {
+                // Non-scoring shot: either saved by keeper OR flashes just wide of the post!
+                const wide = Math.random() < 0.35;
+                s.passTo = {
+                  x: dir > 0 ? (wide ? 0.98 : 0.94) : wide ? 0.02 : 0.06,
+                  y: wide ? (Math.random() < 0.5 ? 0.35 : 0.65) : 0.45 + Math.random() * 0.1,
+                };
+              }
+              s.goalSteps = [];
+              s.goalStepIdx = 0;
+              s.phase = 'shot';
+              s.timer = 0;
+            }
           }
         } else if (s.phase === 'box_pass') {
           // Crisp through-ball into the box, immediately followed by a close-range strike!
@@ -519,6 +894,18 @@ export const LiveMatchPitch: React.FC<LiveMatchPitchProps> = ({
             const isGK = idx === 0;
             const isCarrier = hasBall && idx === s.carrierIdx && s.phase === 'dribble';
             if (isCarrier) return;
+            // Never let passive tactical drift pull active goal-script actors back toward midfield!
+            if (hasBall && s.phase === 'goal_script') {
+              const curStep = s.goalSteps[s.goalStepIdx];
+              if (
+                curStep &&
+                (idx === curStep.actorIdx ||
+                  idx === curStep.targetIdx ||
+                  idx === curStep.runnerIdx)
+              ) {
+                return;
+              }
+            }
 
             let desiredX = isGK
               ? baseX + (bx - 0.5) * 0.03
